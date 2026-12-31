@@ -69,7 +69,9 @@ func main() {
 	server := mcp.NewServer(t)
 
 	// Register example handlers
-	registerExampleHandlers(server)
+	if err := registerExampleHandlers(server); err != nil {
+		log.Fatalf("Failed to register example handlers: %v", err)
+	}
 
 	// Create shared message handler for SSE and HTTP Streams transports
 	messageHandler := func(message []byte) ([]byte, error) {
@@ -185,127 +187,97 @@ func main() {
 	log.Println("Server stopped")
 }
 
-// registerExampleHandlers registers example handlers for demonstration
-func registerExampleHandlers(server *mcp.Server) {
-	// MCP tools/list handler
-	server.RegisterHandler("tools/list", func(ctx context.Context, params json.RawMessage) (interface{}, error) {
-		return map[string]interface{}{
-			"tools": []map[string]interface{}{
-				{
-					"name":        "echo",
-					"description": "Echo back a message",
-					"inputSchema": map[string]interface{}{
-						"type": "object",
-						"properties": map[string]interface{}{
-							"message": map[string]interface{}{
-								"type":        "string",
-								"description": "The message to echo back",
-							},
-						},
-						"required": []string{"message"},
-					},
-				},
-				{
-					"name":        "math",
-					"description": "Perform basic mathematical operations",
-					"inputSchema": map[string]interface{}{
-						"type": "object",
-						"properties": map[string]interface{}{
-							"operation": map[string]interface{}{
-								"type":        "string",
-								"description": "The operation to perform (add, subtract, multiply, divide)",
-								"enum":        []string{"add", "subtract", "multiply", "divide"},
-							},
-							"a": map[string]interface{}{
-								"type":        "number",
-								"description": "First number",
-							},
-							"b": map[string]interface{}{
-								"type":        "number",
-								"description": "Second number",
-							},
-						},
-						"required": []string{"operation", "a", "b"},
-					},
+// registerExampleHandlers registers example handlers for demonstration.
+// Tools are declared through the registry (issue #25): the server builds
+// tools/list from registrations, dispatches tools/call to the matching
+// handler, and emits notifications/tools/list_changed for post-start
+// registrations.
+func registerExampleHandlers(server *mcp.Server) error {
+	// MCP tools via the registry.
+	echoTool := mcp.Tool{
+		Name:        "echo",
+		Description: "Echo back a message",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"message": map[string]interface{}{
+					"type":        "string",
+					"description": "The message to echo back",
 				},
 			},
-		}, nil
-	})
+			"required": []string{"message"},
+		},
+	}
+	if err := server.RegisterTool(echoTool, func(ctx context.Context, arguments map[string]interface{}) (*mcp.ToolResult, error) {
+		message, ok := arguments["message"].(string)
+		if !ok {
+			return nil, mcp.NewInvalidParamsError("Missing or invalid 'message' parameter")
+		}
+		return mcp.NewTextToolResult("Echo: " + message), nil
+	}); err != nil {
+		return err
+	}
 
-	// MCP tools/call handler
-	server.RegisterHandler("tools/call", func(ctx context.Context, params json.RawMessage) (interface{}, error) {
-		var callParams struct {
-			Name      string                 `json:"name"`
-			Arguments map[string]interface{} `json:"arguments"`
+	mathTool := mcp.Tool{
+		Name:        "math",
+		Description: "Perform basic mathematical operations",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"operation": map[string]interface{}{
+					"type":        "string",
+					"description": "The operation to perform (add, subtract, multiply, divide)",
+					"enum":        []string{"add", "subtract", "multiply", "divide"},
+				},
+				"a": map[string]interface{}{
+					"type":        "number",
+					"description": "First number",
+				},
+				"b": map[string]interface{}{
+					"type":        "number",
+					"description": "Second number",
+				},
+			},
+			"required": []string{"operation", "a", "b"},
+		},
+	}
+	if err := server.RegisterTool(mathTool, func(ctx context.Context, arguments map[string]interface{}) (*mcp.ToolResult, error) {
+		operation, ok := arguments["operation"].(string)
+		if !ok {
+			return nil, mcp.NewInvalidParamsError("Missing or invalid 'operation' parameter")
 		}
 
-		if len(params) > 0 {
-			if err := json.Unmarshal(params, &callParams); err != nil {
-				return nil, mcp.NewInvalidParamsError("Invalid tool call parameters")
-			}
+		a, ok := arguments["a"].(float64)
+		if !ok {
+			return nil, mcp.NewInvalidParamsError("Missing or invalid 'a' parameter")
 		}
 
-		switch callParams.Name {
-		case "echo":
-			message, ok := callParams.Arguments["message"].(string)
-			if !ok {
-				return nil, mcp.NewInvalidParamsError("Missing or invalid 'message' parameter")
+		b, ok := arguments["b"].(float64)
+		if !ok {
+			return nil, mcp.NewInvalidParamsError("Missing or invalid 'b' parameter")
+		}
+
+		var result float64
+		switch operation {
+		case "add":
+			result = a + b
+		case "subtract":
+			result = a - b
+		case "multiply":
+			result = a * b
+		case "divide":
+			if b == 0 {
+				return nil, mcp.NewInvalidParamsError("Division by zero")
 			}
-			return map[string]interface{}{
-				"content": []map[string]interface{}{
-					{
-						"type": "text",
-						"text": "Echo: " + message,
-					},
-				},
-			}, nil
-
-		case "math":
-			operation, ok := callParams.Arguments["operation"].(string)
-			if !ok {
-				return nil, mcp.NewInvalidParamsError("Missing or invalid 'operation' parameter")
-			}
-
-			a, ok := callParams.Arguments["a"].(float64)
-			if !ok {
-				return nil, mcp.NewInvalidParamsError("Missing or invalid 'a' parameter")
-			}
-
-			b, ok := callParams.Arguments["b"].(float64)
-			if !ok {
-				return nil, mcp.NewInvalidParamsError("Missing or invalid 'b' parameter")
-			}
-
-			var result float64
-			switch operation {
-			case "add":
-				result = a + b
-			case "subtract":
-				result = a - b
-			case "multiply":
-				result = a * b
-			case "divide":
-				if b == 0 {
-					return nil, mcp.NewInvalidParamsError("Division by zero")
-				}
-				result = a / b
-			default:
-				return nil, mcp.NewInvalidParamsError("Unknown operation: " + operation)
-			}
-
-			return map[string]interface{}{
-				"content": []map[string]interface{}{
-					{
-						"type": "text",
-						"text": fmt.Sprintf("%.2f", result),
-					},
-				},
-			}, nil
-
+			result = a / b
 		default:
-			return nil, mcp.NewMethodNotFoundError("Unknown tool: " + callParams.Name)
+			return nil, mcp.NewInvalidParamsError("Unknown operation: " + operation)
 		}
-	})
+
+		return mcp.NewTextToolResult(fmt.Sprintf("%.2f", result)), nil
+	}); err != nil {
+		return err
+	}
 
 	// Echo handler (legacy)
 	server.RegisterHandler("echo", func(ctx context.Context, params json.RawMessage) (interface{}, error) {
@@ -380,4 +352,6 @@ func registerExampleHandlers(server *mcp.Server) {
 		log.Printf("[%s] %s (from %s)", msgParams.Level, msgParams.Message, msgParams.Source)
 		return nil
 	})
+
+	return nil
 }
