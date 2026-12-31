@@ -12,10 +12,11 @@ const JSONRPCVersion = "2.0"
 
 // JSONRPCRequest represents a JSON-RPC 2.0 request
 type JSONRPCRequest struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      interface{}     `json:"id,omitempty"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params,omitempty"`
+	JSONRPC string                 `json:"jsonrpc"`
+	ID      interface{}            `json:"id,omitempty"`
+	Method  string                 `json:"method"`
+	Params  json.RawMessage        `json:"params,omitempty"`
+	Meta    map[string]interface{} `json:"_meta,omitempty"`
 }
 
 // JSONRPCResponse represents a JSON-RPC 2.0 response
@@ -76,18 +77,47 @@ type Transport interface {
 
 // Server represents the MCP server
 type Server struct {
-	handlers      map[string]Handler
-	notifications map[string]NotificationHandler
-	transport     Transport
-	tools         map[string]*ToolRegistration
-	toolsMu       sync.RWMutex
-	started       bool
+	handlers                  map[string]Handler
+	notifications             map[string]NotificationHandler
+	transport                 Transport
+	tools                     map[string]*ToolRegistration
+	toolsMu                   sync.RWMutex
+	started                   bool
+	supportedProtocolVersions []string
+	preferredProtocolVersion  string
 }
 
 // ToolRegistration pairs a tool definition with its handler.
 type ToolRegistration struct {
 	Tool    Tool
 	Handler ToolHandler
+}
+
+// Protocol versions this framework can speak in the initialize-era handshake.
+// The pinned spec revision (2026-07-28) replaces the handshake with a stateless
+// model that this framework does not implement yet — see umbrella issue #39.
+const (
+	ProtocolVersion20241105 = "2024-11-05"
+	ProtocolVersion20250326 = "2025-03-26"
+	ProtocolVersion20251125 = "2025-11-25"
+)
+
+// DefaultSupportedProtocolVersions lists the initialize-era revisions this
+// server understands, oldest first.
+var DefaultSupportedProtocolVersions = []string{
+	ProtocolVersion20241105,
+	ProtocolVersion20250326,
+	ProtocolVersion20251125,
+}
+
+// DiscoverResult represents the result of server/discover, the discovery RPC
+// required by spec revision 2026-07-28 (SEP-2575). It advertises the protocol
+// versions, capabilities and identity a server supports without a handshake.
+type DiscoverResult struct {
+	ProtocolVersions []string            `json:"protocolVersions"`
+	Capabilities     *ServerCapabilities `json:"capabilities,omitempty"`
+	ServerInfo       *ServerInfo         `json:"serverInfo,omitempty"`
+	ResultType       string              `json:"resultType,omitempty"`
 }
 
 // ServerInfo represents server information
@@ -105,9 +135,11 @@ type InitializeParams struct {
 
 // InitializeResult represents initialization result
 type InitializeResult struct {
-	ProtocolVersion string             `json:"protocolVersion"`
-	Capabilities    ServerCapabilities `json:"capabilities"`
-	ServerInfo      ServerInfo         `json:"serverInfo"`
+	ProtocolVersion string                 `json:"protocolVersion"`
+	Capabilities    ServerCapabilities     `json:"capabilities"`
+	ServerInfo      ServerInfo             `json:"serverInfo"`
+	ResultType      string                 `json:"resultType,omitempty"`
+	Meta            map[string]interface{} `json:"_meta,omitempty"`
 }
 
 // Tool represents an MCP tool
@@ -161,9 +193,11 @@ func NewTextToolResult(text string) *ToolResult {
 
 // CallToolResult represents the result of calling a tool
 type CallToolResult struct {
-	Content           []Content   `json:"content"`
-	IsError           bool        `json:"isError,omitempty"`
-	StructuredContent interface{} `json:"structuredContent,omitempty"`
+	Content           []Content              `json:"content"`
+	IsError           bool                   `json:"isError,omitempty"`
+	StructuredContent interface{}            `json:"structuredContent,omitempty"`
+	ResultType        string                 `json:"resultType,omitempty"`
+	Meta              map[string]interface{} `json:"_meta,omitempty"`
 }
 
 // ToolsCapability represents tools capability
@@ -195,7 +229,9 @@ type TextContent struct {
 
 // ToolsListResult represents the result of tools/list
 type ToolsListResult struct {
-	Tools []Tool `json:"tools"`
+	Tools      []Tool                 `json:"tools"`
+	ResultType string                 `json:"resultType,omitempty"`
+	Meta       map[string]interface{} `json:"_meta,omitempty"`
 }
 
 // ToolsCallParams represents the parameters for tools/call
@@ -206,7 +242,9 @@ type ToolsCallParams struct {
 
 // ToolsCallResult represents the result of tools/call
 type ToolsCallResult struct {
-	Content           []Content   `json:"content"`
-	IsError           bool        `json:"isError,omitempty"`
-	StructuredContent interface{} `json:"structuredContent,omitempty"`
+	Content           []Content              `json:"content"`
+	IsError           bool                   `json:"isError,omitempty"`
+	StructuredContent interface{}            `json:"structuredContent,omitempty"`
+	ResultType        string                 `json:"resultType,omitempty"`
+	Meta              map[string]interface{} `json:"_meta,omitempty"`
 }
