@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -34,6 +35,21 @@ type HTTPStreamSession struct {
 	messages chan []byte
 	done     chan struct{}
 	active   bool
+}
+
+// MaxRequestBodySize caps the JSON-RPC request body accepted by the HTTP
+// transports (issue #28). It matches the stdio framing cap
+// (stdioframing.DefaultMaxLineSize, 16 MiB) so both bindings agree on the
+// maximum MCP payload. Bodies over the cap are rejected with 413.
+const MaxRequestBodySize = 16 << 20
+
+// newServerTimeouts returns the http.Server timeouts shared by both HTTP
+// transports (issue #28). Deliberately NO WriteTimeout: the SSE/HTTP-streams
+// bindings hold long-lived streaming responses, and a write deadline would
+// sever them. ReadTimeout bounds slow-body attacks on the request read;
+// IdleTimeout reaps idle keep-alive connections.
+func newServerTimeouts() (readTimeout, idleTimeout time.Duration) {
+	return 60 * time.Second, 90 * time.Second
 }
 
 // NewHTTPStreamsTransport creates a new HTTP Streams transport
@@ -81,10 +97,13 @@ func (t *HTTPStreamsTransport) Start(ctx context.Context) error {
 	mux.HandleFunc("/mcp", t.handleMCP)
 	mux.HandleFunc("/health", t.handleHealth)
 
+	readTimeout, idleTimeout := newServerTimeouts()
 	t.server = &http.Server{
 		Addr:              t.addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 30 * time.Second,
+		ReadTimeout:       readTimeout,
+		IdleTimeout:       idleTimeout,
 	}
 
 	go func() {
@@ -323,8 +342,13 @@ func (t *HTTPStreamsTransport) handleMessage(w http.ResponseWriter, r *http.Requ
 		log.Printf("[HTTP-STREAMS] Message request from %s", r.RemoteAddr)
 	}
 
-	message, parsedMessage, err := t.parseMessage(r)
+	message, parsedMessage, err := t.parseMessage(w, r)
 	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "Request entity too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -343,10 +367,17 @@ func (t *HTTPStreamsTransport) handleMessage(w http.ResponseWriter, r *http.Requ
 	t.handleRegularMessage(w, r, message, parsedMessage)
 }
 
-// parseMessage parses the incoming JSON message
-func (t *HTTPStreamsTransport) parseMessage(r *http.Request) (json.RawMessage, map[string]interface{}, error) {
+// parseMessage parses the incoming JSON message, capped at MaxRequestBodySize
+// (issue #28). Oversized bodies surface as *http.MaxBytesError for the caller
+// to map to 413.
+func (t *HTTPStreamsTransport) parseMessage(w http.ResponseWriter, r *http.Request) (json.RawMessage, map[string]interface{}, error) {
 	var message json.RawMessage
+	r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBodySize)
 	if err := json.NewDecoder(r.Body).Decode(&message); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return nil, nil, maxErr
+		}
 		if t.debug {
 			log.Printf("[HTTP-STREAMS] Error decoding JSON: %v", err)
 		}
