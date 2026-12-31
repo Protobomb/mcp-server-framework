@@ -24,7 +24,7 @@ func TestClientSTDIOTransportReadsLargeResponses(t *testing.T) {
 	go func() {
 		text := string(bytes.Repeat([]byte("y"), 100*1024))
 		resp := `{"jsonrpc":"2.0","id":1,"result":{"text":"` + text + `"}}` + "\n"
-		inW.Write([]byte(resp)) //nolint:errcheck // test writer; errors surface via timeout
+		inW.WriteString(resp) //nolint:errcheck // test writer; errors surface via timeout
 		inW.Close()
 	}()
 

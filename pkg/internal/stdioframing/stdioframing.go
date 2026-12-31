@@ -31,18 +31,20 @@ type Reader struct {
 	Max   int
 }
 
-// NewReader returns a Reader over r. max <= 0 selects DefaultMaxLineSize.
-func NewReader(r io.Reader, max int) *Reader {
-	if max <= 0 {
-		max = DefaultMaxLineSize
+// NewReader returns a Reader over r. maxLine <= 0 selects DefaultMaxLineSize.
+func NewReader(r io.Reader, maxLine int) *Reader {
+	if maxLine <= 0 {
+		maxLine = DefaultMaxLineSize
 	}
 	return &Reader{
 		r:   bufio.NewReaderSize(r, 64*1024),
-		Max: max,
+		Max: maxLine,
 	}
 }
 
-// NextLine returns the next line without its trailing newline.
+// NextLine returns the next line without its trailing newline. The returned
+// slice is owned by the Reader's internal state: consume or copy it before
+// the next NextLine call.
 //
 //   - (line, nil): a line was read (possibly empty).
 //   - (nil, ErrLineTooLarge): the line exceeded Max and was drained; call
@@ -102,6 +104,14 @@ func (rd *Reader) drainLine() error {
 		n, err := rd.r.Read(chunk)
 		if n > 0 {
 			if i := bytes.IndexByte(chunk[:n], '\n'); i >= 0 {
+				// Retain any bytes after the newline: they are the start of
+				// the NEXT line and routinely share a read with the
+				// terminating newline of the oversized line. Dropping them
+				// would silently corrupt or lose the following message
+				// (review blocker, PR #45). The stash is nil at this point,
+				// so this allocates; an over-cap remainder is handled by the
+				// next NextLine call.
+				rd.stash = append(rd.stash, chunk[i+1:n]...)
 				return nil
 			}
 		}

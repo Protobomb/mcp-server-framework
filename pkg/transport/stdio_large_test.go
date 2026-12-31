@@ -66,10 +66,10 @@ func TestSTDIOTransportDropsOversizedAndSurvives(t *testing.T) {
 	defer tr.Close()
 
 	go func() {
-		inW.Write(bytes.Repeat([]byte("x"), 4096))                    //nolint:errcheck // oversized, must be dropped
-		inW.Write([]byte("\n"))                                       //nolint:errcheck // test writer
-		inW.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`)) //nolint:errcheck // test writer
-		inW.Write([]byte("\n"))                                       //nolint:errcheck // test writer
+		inW.Write(bytes.Repeat([]byte("x"), 4096))                  //nolint:errcheck // oversized, must be dropped
+		inW.WriteString("\n")                                       //nolint:errcheck // test writer
+		inW.WriteString(`{"jsonrpc":"2.0","id":1,"method":"ping"}`) //nolint:errcheck // test writer
+		inW.WriteString("\n")                                       //nolint:errcheck // test writer
 	}()
 
 	select {

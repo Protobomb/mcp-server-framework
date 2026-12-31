@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -301,7 +302,10 @@ func (t *STDIOTransport) Receive() (*mcp.JSONRPCResponse, error) {
 			if errors.Is(err, stdioframing.ErrLineTooLarge) {
 				// Drop the oversized frame and keep reading; the transport
 				// stays usable (pre-fix, any response over the 64 KiB
-				// bufio.Scanner cap killed the read loop — issue #20).
+				// bufio.Scanner cap killed the read loop — issue #20). Log
+				// the drop: the corresponding Call will otherwise hang
+				// until its deadline with no diagnostic (review MINOR, PR #45).
+				log.Printf("client: dropping oversized response frame (> cap); the pending call will time out")
 				continue
 			}
 			return nil, err
