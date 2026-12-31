@@ -320,6 +320,106 @@ func TestRegisterToolListChangedNotification(t *testing.T) {
 	}
 }
 
+// TestUserEchoSurvivesStart asserts the built-in echo guard: an embedder's
+// echo registered before Start wins; Start must not clobber it or log an
+// error (review MINOR/NIT, PR #49).
+func TestUserEchoSurvivesStart(t *testing.T) {
+	tr := NewMockTransport()
+	srv := NewServer(tr)
+
+	if err := srv.RegisterTool(Tool{
+		Name:        "echo",
+		Description: "user-provided echo",
+	}, func(ctx context.Context, arguments map[string]interface{}) (*ToolResult, error) {
+		return NewTextToolResult("user-echo"), nil
+	}); err != nil {
+		t.Fatalf("register user echo: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	result, err := srv.handleToolsList(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("tools/list: %v", err)
+	}
+	tools := result.(ToolsListResult).Tools
+	if len(tools) != 1 || tools[0].Description != "user-provided echo" {
+		t.Fatalf("built-in echo clobbered the user echo: %+v", tools)
+	}
+
+	params, _ := json.Marshal(ToolsCallParams{Name: "echo", Arguments: map[string]interface{}{"message": "x"}})
+	callResult, err := srv.handleToolsCall(context.Background(), params)
+	if err != nil {
+		t.Fatalf("tools/call: %v", err)
+	}
+	if cr, ok := callResult.(ToolsCallResult); !ok || len(cr.Content) != 1 || cr.Content[0].Text != "user-echo" {
+		t.Errorf("user echo handler was not dispatched: %+v", callResult)
+	}
+}
+
+// TestToolsCallWrappedRPCErrorPassthrough asserts errors.As unwrapping: a
+// handler error wrapping an *RPCError passes through with its original code
+// (review MINOR, PR #49).
+func TestToolsCallWrappedRPCErrorPassthrough(t *testing.T) {
+	srv := NewServer(NewMockTransport())
+	if err := srv.RegisterTool(Tool{Name: "wrapped"}, func(ctx context.Context, arguments map[string]interface{}) (*ToolResult, error) {
+		return nil, fmt.Errorf("validating arguments: %w", NewInvalidParamsError("bad argument"))
+	}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	params, _ := json.Marshal(ToolsCallParams{Name: "wrapped"})
+	_, err := srv.handleToolsCall(context.Background(), params)
+	rpcErr, ok := err.(*RPCError)
+	if !ok {
+		t.Fatalf("want *RPCError, got %T: %v", err, err)
+	}
+	if rpcErr.Code != InvalidParams {
+		t.Errorf("want InvalidParams (%d), got %d", InvalidParams, rpcErr.Code)
+	}
+}
+
+// TestToolsCallNilContentDefaultsToEmptyArray asserts the wire contract:
+// content is always an array, never null (review MINOR, PR #49), and
+// structuredContent passes through when set.
+func TestToolsCallNilContentDefaultsToEmptyArray(t *testing.T) {
+	srv := NewServer(NewMockTransport())
+	if err := srv.RegisterTool(Tool{Name: "structured"}, func(ctx context.Context, arguments map[string]interface{}) (*ToolResult, error) {
+		return &ToolResult{StructuredContent: map[string]interface{}{"answer": 42}}, nil
+	}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	params, _ := json.Marshal(ToolsCallParams{Name: "structured"})
+	result, err := srv.handleToolsCall(context.Background(), params)
+	if err != nil {
+		t.Fatalf("tools/call: %v", err)
+	}
+
+	wire, err := json.Marshal(result)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var shape map[string]json.RawMessage
+	if err := json.Unmarshal(wire, &shape); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	contentRaw, ok := shape["content"]
+	if !ok {
+		t.Fatal("content field missing from wire shape")
+	}
+	if string(contentRaw) != "[]" {
+		t.Errorf("want content [], got %s", contentRaw)
+	}
+	if _, ok := shape["structuredContent"]; !ok {
+		t.Error("structuredContent missing from wire shape")
+	}
+}
+
 func TestToolRegistryConcurrentAccess(t *testing.T) {
 	srv := NewServer(NewMockTransport())
 	handler := func(ctx context.Context, arguments map[string]interface{}) (*ToolResult, error) {

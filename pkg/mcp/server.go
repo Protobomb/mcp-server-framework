@@ -53,6 +53,12 @@ func (s *Server) GetNotificationHandler(method string) NotificationHandler {
 // registration. Embedders that want to replace the built-in "echo" tool must
 // register their own before Start (the default registration only fills names
 // that are still free).
+//
+// Concurrency caveat: after Start, RegisterTool calls transport.Send from the
+// calling goroutine. On transports whose Send is not internally serialized,
+// this can interleave with response sends from message processing (the stdio
+// writer is serialized by the atomic-send fix in PR #43); serialize
+// post-Start registrations or use a Send-serializing transport.
 func (s *Server) RegisterTool(tool Tool, handler ToolHandler) error {
 	if strings.TrimSpace(tool.Name) == "" {
 		return errors.New("mcp: tool name must not be empty")
@@ -273,11 +279,14 @@ func (s *Server) registerDefaultHandlers() {
 		s.RegisterHandler("tools/call", s.handleToolsCall)
 	}
 	// Built-in echo tool, unless an embedder registered their own "echo"
-	// before Start (registration error is logged, not fatal: a duplicate
-	// name is the expected outcome there).
-	echoTool, echoHandler := builtinEchoTool()
-	if err := s.RegisterTool(echoTool, echoHandler); err != nil {
-		log.Printf("mcp: built-in echo tool not registered: %v", err)
+	// before Start. Skip silently when taken: a duplicate at this point is
+	// the expected outcome for embedders that provide their own echo, not
+	// an error worth logging.
+	if !s.HasTool("echo") {
+		echoTool, echoHandler := builtinEchoTool()
+		if err := s.RegisterTool(echoTool, echoHandler); err != nil {
+			log.Printf("mcp: built-in echo tool not registered: %v", err)
+		}
 	}
 }
 
@@ -414,8 +423,16 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (i
 		}
 	}
 
+	// The MCP CallToolResult schema requires content to be an array; a
+	// handler returning isError-only or structuredContent-only results
+	// leaves Content nil, which would marshal as null (review MINOR, PR #49).
+	content := result.Content
+	if content == nil {
+		content = []Content{}
+	}
+
 	return ToolsCallResult{
-		Content:           result.Content,
+		Content:           content,
 		IsError:           result.IsError,
 		StructuredContent: result.StructuredContent,
 	}, nil
