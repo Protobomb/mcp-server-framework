@@ -440,6 +440,16 @@ func (t *SSETransport) handleMessage(w http.ResponseWriter, r *http.Request) {
 		response, err := t.messageHandler(message)
 		if err != nil {
 			log.Printf("Error processing message: %v", err)
+			// Echo the request's ID so clients can correlate the error with
+			// the request it answers (JSON-RPC 2.0; issue #27). Fall back to
+			// nil only when the ID cannot be recovered.
+			var idEnvelope struct {
+				ID interface{} `json:"id"`
+			}
+			responseID := interface{}(nil)
+			if err := json.Unmarshal(message, &idEnvelope); err == nil {
+				responseID = idEnvelope.ID
+			}
 			// Send error response to client via SSE
 			errorResponse := map[string]interface{}{
 				"jsonrpc": "2.0",
@@ -447,7 +457,7 @@ func (t *SSETransport) handleMessage(w http.ResponseWriter, r *http.Request) {
 					"code":    -32603,
 					"message": "Internal error",
 				},
-				"id": nil,
+				"id": responseID,
 			}
 			if errorData, err := json.Marshal(errorResponse); err == nil {
 				select {
