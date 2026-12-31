@@ -4,6 +4,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"sync"
 )
 
 // JSONRPCVersion represents the JSON-RPC version
@@ -79,8 +80,17 @@ type Server struct {
 	handlers                  map[string]Handler
 	notifications             map[string]NotificationHandler
 	transport                 Transport
+	tools                     map[string]*ToolRegistration
+	toolsMu                   sync.RWMutex
+	started                   bool
 	supportedProtocolVersions []string
 	preferredProtocolVersion  string
+}
+
+// ToolRegistration pairs a tool definition with its handler.
+type ToolRegistration struct {
+	Tool    Tool
+	Handler ToolHandler
 }
 
 // Protocol versions this framework can speak in the initialize-era handshake.
@@ -134,23 +144,60 @@ type InitializeResult struct {
 
 // Tool represents an MCP tool
 type Tool struct {
-	Name        string                 `json:"name"`
-	Description string                 `json:"description"`
-	InputSchema map[string]interface{} `json:"inputSchema"`
+	Name         string                 `json:"name"`
+	Description  string                 `json:"description"`
+	InputSchema  map[string]interface{} `json:"inputSchema"`
+	OutputSchema map[string]interface{} `json:"outputSchema,omitempty"`
+	Annotations  *ToolAnnotations       `json:"annotations,omitempty"`
 }
 
-// Content represents content in MCP responses
+// ToolAnnotations carries optional per-tool behavior hints (MCP tools spec).
+type ToolAnnotations struct {
+	Title           string `json:"title,omitempty"`
+	ReadOnlyHint    *bool  `json:"readOnlyHint,omitempty"`
+	DestructiveHint *bool  `json:"destructiveHint,omitempty"`
+	IdempotentHint  *bool  `json:"idempotentHint,omitempty"`
+	OpenWorldHint   *bool  `json:"openWorldHint,omitempty"`
+}
+
+// Content represents content in MCP responses. Besides text, the spec's tool
+// results and resource links carry base64 data (image/audio) and URI-bearing
+// resource links (spec revision 2026-07-28 Server features; issue #25).
 type Content struct {
-	Type string `json:"type"`
-	Text string `json:"text,omitempty"`
+	Type        string `json:"type"`
+	Text        string `json:"text,omitempty"`
+	Data        string `json:"data,omitempty"`
+	MimeType    string `json:"mimeType,omitempty"`
+	URI         string `json:"uri,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// ToolHandler implements a registered tool: it receives the decoded call
+// arguments and returns the tools/call result.
+type ToolHandler func(ctx context.Context, arguments map[string]interface{}) (*ToolResult, error)
+
+// ToolResult is the tools/call result produced by a ToolHandler.
+type ToolResult struct {
+	Content           []Content   `json:"content,omitempty"`
+	StructuredContent interface{} `json:"structuredContent,omitempty"`
+	IsError           bool        `json:"isError,omitempty"`
+}
+
+// NewTextToolResult is a convenience constructor for text-only results.
+func NewTextToolResult(text string) *ToolResult {
+	return &ToolResult{
+		Content: []Content{{Type: "text", Text: text}},
+	}
 }
 
 // CallToolResult represents the result of calling a tool
 type CallToolResult struct {
-	Content    []Content              `json:"content"`
-	IsError    bool                   `json:"isError,omitempty"`
-	ResultType string                 `json:"resultType,omitempty"`
-	Meta       map[string]interface{} `json:"_meta,omitempty"`
+	Content           []Content              `json:"content"`
+	IsError           bool                   `json:"isError,omitempty"`
+	StructuredContent interface{}            `json:"structuredContent,omitempty"`
+	ResultType        string                 `json:"resultType,omitempty"`
+	Meta              map[string]interface{} `json:"_meta,omitempty"`
 }
 
 // ToolsCapability represents tools capability
@@ -195,8 +242,9 @@ type ToolsCallParams struct {
 
 // ToolsCallResult represents the result of tools/call
 type ToolsCallResult struct {
-	Content    []Content              `json:"content"`
-	IsError    bool                   `json:"isError,omitempty"`
-	ResultType string                 `json:"resultType,omitempty"`
-	Meta       map[string]interface{} `json:"_meta,omitempty"`
+	Content           []Content              `json:"content"`
+	IsError           bool                   `json:"isError,omitempty"`
+	StructuredContent interface{}            `json:"structuredContent,omitempty"`
+	ResultType        string                 `json:"resultType,omitempty"`
+	Meta              map[string]interface{} `json:"_meta,omitempty"`
 }
