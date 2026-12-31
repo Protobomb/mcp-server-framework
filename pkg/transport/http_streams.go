@@ -443,7 +443,9 @@ func (t *HTTPStreamsTransport) handleMessage(w http.ResponseWriter, r *http.Requ
 // parseMessage parses the incoming JSON message, capped at MaxRequestBodySize
 // (issue #28). Oversized bodies surface as *http.MaxBytesError for the caller
 // to map to 413.
-func (t *HTTPStreamsTransport) parseMessage(w http.ResponseWriter, r *http.Request) (json.RawMessage, map[string]interface{}, error) {
+func (t *HTTPStreamsTransport) parseMessage(w http.ResponseWriter, r *http.Request) (
+	json.RawMessage, map[string]interface{}, error,
+) {
 	var message json.RawMessage
 	r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBodySize)
 	if err := json.NewDecoder(r.Body).Decode(&message); err != nil {

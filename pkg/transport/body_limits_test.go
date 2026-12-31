@@ -7,11 +7,15 @@ import (
 	"testing"
 )
 
+// validJSONPrefix is the head of a well-formed JSON-RPC request body used by
+// the size-boundary fixtures below; "pad" absorbs the exact byte count.
+const validJSONPrefix = `{"jsonrpc":"2.0","id":1,"method":"ping","pad":"`
+
 // oversizedBody returns a syntactically VALID JSON body one byte over the cap
 // (issue #28). Note: garbage over the cap fails JSON syntax first and yields
 // 400 — only well-formed-but-oversized payloads reach the 413 path.
 func oversizedBody() *strings.Reader {
-	prefix := `{"jsonrpc":"2.0","id":1,"method":"ping","pad":"`
+	prefix := validJSONPrefix
 	suffix := `"}`
 	pad := MaxRequestBodySize + 1 - len(prefix) - len(suffix)
 	return strings.NewReader(prefix + strings.Repeat("p", pad) + suffix)
@@ -32,7 +36,7 @@ func TestHTTPStreamsBodyTooLarge(t *testing.T) {
 // TestHTTPStreamsBodyAtLimitProceeds asserts the cap boundary: a body of
 // exactly MaxRequestBodySize valid bytes is accepted (not a 413).
 func TestHTTPStreamsBodyAtLimitProceeds(t *testing.T) {
-	prefix := `{"jsonrpc":"2.0","id":1,"method":"ping","pad":"`
+	prefix := validJSONPrefix
 	suffix := `"}`
 	pad := MaxRequestBodySize - len(prefix) - len(suffix)
 	body := prefix + strings.Repeat("p", pad) + suffix
@@ -85,7 +89,7 @@ func TestSSEMessageBodyTooLarge(t *testing.T) {
 	}
 }
 
-// TestHTTPStreamsGarbageOverCapIs400 asserts the documented behaviour: a
+// TestHTTPStreamsGarbageOverCapIs400 asserts the documented behavior: a
 // body that is invalid JSON fails syntax before the cap matters → 400, not
 // 413 (the cap protects memory; syntax errors are the caller's problem).
 func TestHTTPStreamsGarbageOverCapIs400(t *testing.T) {
@@ -102,7 +106,7 @@ func TestHTTPStreamsGarbageOverCapIs400(t *testing.T) {
 // TestSSEMessageBodyAtLimitProceeds asserts the cap boundary on the SSE
 // transport: exactly MaxRequestBodySize valid bytes is accepted (not 413).
 func TestSSEMessageBodyAtLimitProceeds(t *testing.T) {
-	prefix := `{"jsonrpc":"2.0","id":1,"method":"ping","pad":"`
+	prefix := validJSONPrefix
 	suffix := `"}`
 	pad := MaxRequestBodySize - len(prefix) - len(suffix)
 	body := prefix + strings.Repeat("p", pad) + suffix
