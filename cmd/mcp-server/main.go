@@ -25,12 +25,16 @@ var debugMode bool
 
 func main() {
 	var (
-		transportType  = flag.String("transport", "http-streams", "Transport type: stdio, sse, or http-streams")
-		addr           = flag.String("addr", "8080", "Port for SSE/HTTP Streams transport (e.g., 8080)")
-		debug          = flag.Bool("debug", false, "Enable debug logging")
-		authToken      = flag.String("auth-token", "", "Require this bearer token on SSE/HTTP-Streams transports (empty = NO authentication; not recommended for non-localhost deployments)")
-		allowedOrigins = flag.String("allowed-origins", "", "Comma-separated list of origins allowed for CORS on SSE/HTTP-Streams transports (empty = no cross-origin access)")
-		help           = flag.Bool("help", false, "Show help")
+		transportType = flag.String("transport", "http-streams", "Transport type: stdio, sse, or http-streams")
+		addr          = flag.String("addr", "8080", "Port for SSE/HTTP Streams transport (e.g., 8080)")
+		debug         = flag.Bool("debug", false, "Enable debug logging")
+		authToken     = flag.String("auth-token", "",
+			"Require this bearer token on SSE/HTTP-Streams transports "+
+				"(empty = NO authentication; not recommended for non-localhost deployments)")
+		allowedOrigins = flag.String("allowed-origins", "",
+			"Comma-separated list of origins allowed for CORS on SSE/HTTP-Streams transports "+
+				"(empty = no cross-origin access)")
+		help = flag.Bool("help", false, "Show help")
 	)
 	flag.Parse()
 

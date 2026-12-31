@@ -118,7 +118,8 @@ func TestSSEMessageRequireAuth(t *testing.T) {
 	}
 
 	// /message with correct token -> proceeds (invalid session -> 400)
-	req = httptest.NewRequest("POST", "/message?sessionId=nope", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	req = httptest.NewRequest("POST", "/message?sessionId=nope",
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 	req.Header.Set("Authorization", "Bearer good-token")
 	w = httptest.NewRecorder()
 	tr.handleMessage(w, req)
@@ -141,7 +142,8 @@ func TestSSEMessageRequireAuth(t *testing.T) {
 // TestSSENoAuthByDefault asserts the default SSE transport requires no auth.
 func TestSSENoAuthByDefault(t *testing.T) {
 	tr := NewSSETransport(":8080")
-	req := httptest.NewRequest("POST", "/message?sessionId=nope", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	req := httptest.NewRequest("POST", "/message?sessionId=nope",
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 	w := httptest.NewRecorder()
 	tr.handleMessage(w, req)
 	if w.Code == http.StatusUnauthorized {
