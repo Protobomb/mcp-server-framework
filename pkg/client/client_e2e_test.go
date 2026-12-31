@@ -40,15 +40,15 @@ func TestClientServerEndToEnd_Stdio(t *testing.T) {
 	// Real server over the server-side of the pipes.
 	srvTransport := transport.NewSTDIOTransportWithIO(clientToServerR, serverToClientW)
 	srv := mcp.NewServer(srvTransport)
-	if err := srv.Start(ctx); err != nil {
-		t.Fatalf("server start: %v", err)
+	if srvErr := srv.Start(ctx); srvErr != nil {
+		t.Fatalf("server start: %v", srvErr)
 	}
 	defer srv.Close()
 
 	// Real client over the client-side of the pipes.
 	cli := NewClient(NewSTDIOTransport(serverToClientR, clientToServerW))
-	if err := cli.Start(ctx); err != nil {
-		t.Fatalf("client start: %v", err)
+	if cliErr := cli.Start(ctx); cliErr != nil {
+		t.Fatalf("client start: %v", cliErr)
 	}
 	defer cli.Close()
 
