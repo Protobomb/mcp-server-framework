@@ -402,22 +402,9 @@ func (t *SSETransport) handleMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get session ID from query parameter
-	sessionID := r.URL.Query().Get("sessionId")
-	if sessionID == "" {
-		t.debugLog("Missing sessionId parameter")
-		http.Error(w, "Missing sessionId parameter", http.StatusBadRequest)
-		return
-	}
-	t.debugLog("Processing message for session %s", sessionID)
-
-	// Check if client exists
-	t.mu.RLock()
-	client, exists := t.clients[sessionID]
-	t.mu.RUnlock()
-
-	if !exists {
-		http.Error(w, "Invalid session ID", http.StatusBadRequest)
+	// Get session ID from query parameter and resolve the client
+	sessionID, client, ok := t.resolveSession(w, r)
+	if !ok {
 		return
 	}
 
@@ -440,32 +427,7 @@ func (t *SSETransport) handleMessage(w http.ResponseWriter, r *http.Request) {
 		response, err := t.messageHandler(message)
 		if err != nil {
 			log.Printf("Error processing message: %v", err)
-			// Echo the request's ID so clients can correlate the error with
-			// the request it answers (JSON-RPC 2.0; issue #27). Fall back to
-			// nil only when the ID cannot be recovered.
-			var idEnvelope struct {
-				ID interface{} `json:"id"`
-			}
-			responseID := interface{}(nil)
-			if err := json.Unmarshal(message, &idEnvelope); err == nil {
-				responseID = idEnvelope.ID
-			}
-			// Send error response to client via SSE
-			errorResponse := map[string]interface{}{
-				"jsonrpc": "2.0",
-				"error": map[string]interface{}{
-					"code":    -32603,
-					"message": "Internal error",
-				},
-				"id": responseID,
-			}
-			if errorData, err := json.Marshal(errorResponse); err == nil {
-				select {
-				case client.messages <- errorData:
-				default:
-					log.Printf("Client %s buffer full, dropping error response", sessionID)
-				}
-			}
+			t.sendHandlerError(client, sessionID, message)
 		} else if response != nil {
 			// Send response to client via SSE
 			select {
@@ -488,6 +450,62 @@ func (t *SSETransport) handleMessage(w http.ResponseWriter, r *http.Request) {
 	if _, err := w.Write([]byte("Accepted")); err != nil {
 		// Log error but don't fail the request since status was already written
 		log.Printf("Failed to write response body: %v", err)
+	}
+}
+
+// resolveSession extracts the sessionId query parameter and looks up the
+// registered client for it. On failure it writes the appropriate error
+// response and returns ok == false (issue #51 extraction).
+func (t *SSETransport) resolveSession(w http.ResponseWriter, r *http.Request) (string, *SSEClient, bool) {
+	sessionID := r.URL.Query().Get("sessionId")
+	if sessionID == "" {
+		t.debugLog("Missing sessionId parameter")
+		http.Error(w, "Missing sessionId parameter", http.StatusBadRequest)
+		return "", nil, false
+	}
+	t.debugLog("Processing message for session %s", sessionID)
+
+	t.mu.RLock()
+	client, exists := t.clients[sessionID]
+	t.mu.RUnlock()
+
+	if !exists {
+		http.Error(w, "Invalid session ID", http.StatusBadRequest)
+		return "", nil, false
+	}
+	return sessionID, client, true
+}
+
+// sendHandlerError builds the internal-error JSON-RPC response for a failed
+// message-handler invocation and delivers it to the client via SSE. The
+// request's ID is echoed so clients can correlate the error with the request
+// it answers (JSON-RPC 2.0; issue #27); it falls back to nil only when the ID
+// cannot be recovered (issue #51 extraction).
+func (t *SSETransport) sendHandlerError(client *SSEClient, sessionID string, message json.RawMessage) {
+	var idEnvelope struct {
+		ID interface{} `json:"id"`
+	}
+	responseID := interface{}(nil)
+	if err := json.Unmarshal(message, &idEnvelope); err == nil {
+		responseID = idEnvelope.ID
+	}
+
+	errorResponse := map[string]interface{}{
+		"jsonrpc": "2.0",
+		"error": map[string]interface{}{
+			"code":    -32603,
+			"message": "Internal error",
+		},
+		"id": responseID,
+	}
+	errorData, err := json.Marshal(errorResponse)
+	if err != nil {
+		return
+	}
+	select {
+	case client.messages <- errorData:
+	default:
+		log.Printf("Client %s buffer full, dropping error response", sessionID)
 	}
 }
 
