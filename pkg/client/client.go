@@ -22,6 +22,14 @@ type Client struct {
 	nextID    int
 	pending   map[interface{}]chan *mcp.JSONRPCResponse
 	closed    bool
+
+	// ProtocolVersion is the protocol version this client requests during
+	// initialize. Empty selects the default (2024-11-05), the revision the
+	// initialize-era handshake in this framework was built against. Set it
+	// to a newer initialize-era revision (e.g. "2025-03-26") to negotiate
+	// upward; spec revision 2026-07-28 replaces the handshake entirely and
+	// is tracked in umbrella #39.
+	ProtocolVersion string
 }
 
 // Transport defines the interface for client transports
@@ -128,8 +136,12 @@ func (c *Client) Notify(method string, params interface{}) error {
 
 // Initialize sends an initialize request to the server
 func (c *Client) Initialize(ctx context.Context, clientInfo mcp.ServerInfo) (*mcp.InitializeResult, error) {
+	protocolVersion := c.ProtocolVersion
+	if protocolVersion == "" {
+		protocolVersion = mcp.ProtocolVersion20241105
+	}
 	params := mcp.InitializeParams{
-		ProtocolVersion: "2024-11-05",
+		ProtocolVersion: protocolVersion,
 		Capabilities:    mcp.ClientCapabilities{},
 		ClientInfo:      clientInfo,
 	}
