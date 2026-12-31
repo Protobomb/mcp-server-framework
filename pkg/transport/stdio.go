@@ -2,42 +2,47 @@
 package transport
 
 import (
-	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"sync"
+
+	"github.com/protobomb/mcp-server-framework/pkg/internal/stdioframing"
 )
 
 // STDIOTransport implements the Transport interface using STDIO
 type STDIOTransport struct {
-	input    io.Reader
-	output   io.Writer
-	scanner  *bufio.Scanner
-	messages chan []byte
-	done     chan struct{}
-	mu       sync.RWMutex
-	closed   bool
+	input          io.Reader
+	output         io.Writer
+	reader         *stdioframing.Reader
+	maxMessageSize int
+	messages       chan []byte
+	done           chan struct{}
+	mu             sync.RWMutex
+	closed         bool
 }
 
 // NewSTDIOTransport creates a new STDIO transport
 func NewSTDIOTransport() *STDIOTransport {
 	return &STDIOTransport{
-		input:    os.Stdin,
-		output:   os.Stdout,
-		messages: make(chan []byte, 100),
-		done:     make(chan struct{}),
+		input:          os.Stdin,
+		output:         os.Stdout,
+		messages:       make(chan []byte, 100),
+		done:           make(chan struct{}),
+		maxMessageSize: stdioframing.DefaultMaxLineSize,
 	}
 }
 
 // NewSTDIOTransportWithIO creates a new STDIO transport with custom IO
 func NewSTDIOTransportWithIO(input io.Reader, output io.Writer) *STDIOTransport {
 	return &STDIOTransport{
-		input:    input,
-		output:   output,
-		messages: make(chan []byte, 100),
-		done:     make(chan struct{}),
+		input:          input,
+		output:         output,
+		messages:       make(chan []byte, 100),
+		done:           make(chan struct{}),
+		maxMessageSize: stdioframing.DefaultMaxLineSize,
 	}
 }
 
@@ -50,7 +55,7 @@ func (t *STDIOTransport) Start(ctx context.Context) error {
 		return fmt.Errorf("transport is closed")
 	}
 
-	t.scanner = bufio.NewScanner(t.input)
+	t.reader = stdioframing.NewReader(t.input, t.maxMessageSize)
 
 	// Start reading from input in a goroutine
 	go t.readLoop(ctx)
@@ -152,28 +157,34 @@ func (t *STDIOTransport) readLoop(ctx context.Context) {
 		case <-t.done:
 			return
 		default:
-			if t.scanner.Scan() {
-				line := t.scanner.Bytes()
-				if len(line) > 0 {
-					// Make a copy of the line since scanner reuses the buffer
-					message := make([]byte, len(line))
-					copy(message, line)
-
-					select {
-					case t.messages <- message:
-					case <-ctx.Done():
-						return
-					case <-t.done:
-						return
-					}
+			line, err := t.reader.NextLine()
+			if err != nil {
+				switch {
+				case errors.Is(err, stdioframing.ErrLineTooLarge):
+					// Drop the oversized message but keep the stream framed
+					// and serving: pre-fix, any message over the 64 KiB
+					// bufio.Scanner cap killed the read loop permanently
+					// (issue #20).
+					fmt.Fprintf(os.Stderr, "stdio: discarding oversized message (> %d bytes)\n", t.maxMessageSize)
+					continue
+				case !errors.Is(err, io.EOF):
+					fmt.Fprintf(os.Stderr, "stdio read error: %v\n", err)
 				}
-			} else {
-				// Check for scanner error
-				if err := t.scanner.Err(); err != nil {
-					// Log error but continue
-					fmt.Fprintf(os.Stderr, "Scanner error: %v\n", err)
-				}
+				// EOF or read error: end the loop; the deferred handler
+				// closes the messages channel.
 				return
+			}
+			if len(line) > 0 {
+				message := make([]byte, len(line))
+				copy(message, line)
+
+				select {
+				case t.messages <- message:
+				case <-ctx.Done():
+					return
+				case <-t.done:
+					return
+				}
 			}
 		}
 	}
