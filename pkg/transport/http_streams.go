@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 )
@@ -104,44 +103,25 @@ func NewHTTPStreamsTransportWithDebug(addr string, debug bool) *HTTPStreamsTrans
 }
 
 // applyCORS grants cross-origin access only to allow-listed origins (issue
-// #23). The historical wildcard is gone: an empty allow-list means no
-// cross-origin access at all.
+// #23). The shared implementation lives in applyCORSHeaders (http_security.go)
+// so the two HTTP transports cannot drift apart (issue #54); this binding's
+// allow-headers list additionally advertises Mcp-Session-Id.
 func (t *HTTPStreamsTransport) applyCORS(w http.ResponseWriter, r *http.Request) {
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return
-	}
-	// The response depends on Origin whether or not it is allowed, so caches
-	// must key on it in both cases.
-	w.Header().Set("Vary", "Origin")
 	t.mu.RLock()
-	_, allowed := t.allowedOrigins[origin]
+	origins := t.allowedOrigins
 	t.mu.RUnlock()
-	if !allowed {
-		return
-	}
-	w.Header().Set("Access-Control-Allow-Origin", origin)
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Mcp-Session-Id")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	applyCORSHeaders(w, r, &t.mu, origins, "Content-Type, Authorization, Mcp-Session-Id")
 }
 
 // requireAuth enforces bearer-token authentication when a validator is
-// configured (issue #23). Returns true when the request may proceed.
+// configured (issue #23); the shared implementation is requireBearerAuth
+// (http_security.go, issue #54). The field is snapshotted under RLock as
+// before.
 func (t *HTTPStreamsTransport) requireAuth(w http.ResponseWriter, r *http.Request) bool {
 	t.mu.RLock()
 	validate := t.validateBearerToken
 	t.mu.RUnlock()
-	if validate == nil {
-		return true
-	}
-	const prefix = "Bearer "
-	auth := r.Header.Get("Authorization")
-	if !strings.HasPrefix(auth, prefix) || !validate(strings.TrimSpace(auth[len(prefix):])) {
-		w.Header().Set("WWW-Authenticate", "Bearer")
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return false
-	}
-	return true
+	return requireBearerAuth(w, r, validate)
 }
 
 // SetMessageHandler sets the message handler function
