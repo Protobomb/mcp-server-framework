@@ -63,8 +63,8 @@ func TestSTDIOTransportStart(t *testing.T) {
 		t.Fatalf("Failed to start transport: %v", err)
 	}
 
-	if transport.scanner == nil {
-		t.Error("Scanner not initialized")
+	if transport.reader == nil {
+		t.Error("framing reader not initialized")
 	}
 }
 

@@ -13,7 +13,47 @@ func NewServer(transport Transport) *Server {
 		handlers:      make(map[string]Handler),
 		notifications: make(map[string]NotificationHandler),
 		transport:     transport,
+		// Default to the initialize-era revisions this framework actually
+		// speaks; 2024-11-05 is preferred for backward compatibility.
+		// Full 2026-07-28 stateless support is tracked in umbrella #39.
+		supportedProtocolVersions: append([]string(nil), DefaultSupportedProtocolVersions...),
+		preferredProtocolVersion:  ProtocolVersion20241105,
 	}
+}
+
+// SetProtocolVersions configures the protocol versions this server can speak
+// in the initialize-era handshake. preferred must be one of supported; an
+// empty preferred selects the last (most recent) supported version.
+func (s *Server) SetProtocolVersions(supported []string, preferred string) error {
+	if len(supported) == 0 {
+		return fmt.Errorf("at least one protocol version must be supported")
+	}
+	if preferred == "" {
+		preferred = supported[len(supported)-1]
+	}
+	found := false
+	for _, v := range supported {
+		if v == preferred {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return fmt.Errorf("preferred protocol version %q is not in the supported list", preferred)
+	}
+	s.supportedProtocolVersions = append([]string(nil), supported...)
+	s.preferredProtocolVersion = preferred
+	return nil
+}
+
+// isSupportedProtocolVersion reports whether v is in the supported list.
+func (s *Server) isSupportedProtocolVersion(v string) bool {
+	for _, supported := range s.supportedProtocolVersions {
+		if supported == v {
+			return true
+		}
+	}
+	return false
 }
 
 // RegisterHandler registers a method handler
@@ -116,7 +156,7 @@ func (s *Server) handleMessage(ctx context.Context, message []byte) {
 		if request.ID != nil {
 			// This is a request
 			log.Printf("Handling as request: %s", request.Method)
-			s.handleRequest(ctx, request)
+			s.handleRequest(ctx, &request)
 		} else {
 			// This is a notification
 			log.Printf("Handling as notification: %s", request.Method)
@@ -141,7 +181,7 @@ func (s *Server) handleMessage(ctx context.Context, message []byte) {
 }
 
 // handleRequest handles a JSON-RPC request
-func (s *Server) handleRequest(ctx context.Context, request JSONRPCRequest) {
+func (s *Server) handleRequest(ctx context.Context, request *JSONRPCRequest) {
 	response := JSONRPCResponse{
 		JSONRPC: JSONRPCVersion,
 		ID:      request.ID,
@@ -209,6 +249,28 @@ func (s *Server) registerDefaultHandlers() {
 	if s.GetHandler("tools/call") == nil {
 		s.RegisterHandler("tools/call", s.handleToolsCall)
 	}
+	// server/discover is REQUIRED by spec revision 2026-07-28 (SEP-2575):
+	// servers advertise their protocol versions, capabilities and identity.
+	if s.GetHandler("server/discover") == nil {
+		s.RegisterHandler("server/discover", s.handleServerDiscover)
+	}
+}
+
+// handleServerDiscover answers the 2026-07-28 server/discover RPC.
+func (s *Server) handleServerDiscover(ctx context.Context, params json.RawMessage) (interface{}, error) {
+	return DiscoverResult{
+		ProtocolVersions: append([]string(nil), s.supportedProtocolVersions...),
+		Capabilities: &ServerCapabilities{
+			Tools: &ToolsCapability{
+				ListChanged: true,
+			},
+		},
+		ServerInfo: &ServerInfo{
+			Name:    "mcp-server-framework",
+			Version: "1.0.0",
+		},
+		ResultType: "complete",
+	}, nil
 }
 
 // handleInitialize handles the initialize request
@@ -223,8 +285,17 @@ func (s *Server) handleInitialize(ctx context.Context, params json.RawMessage) (
 		}
 	}
 
+	// Negotiate: echo the client's version when we support it, otherwise
+	// answer with our preferred version. Pre-fix the server hardcoded
+	// "2024-11-05" for every client with no negotiation (issue #24).
+	protocolVersion := s.preferredProtocolVersion
+	if initParams.ProtocolVersion != "" && s.isSupportedProtocolVersion(initParams.ProtocolVersion) {
+		protocolVersion = initParams.ProtocolVersion
+	}
+
 	return InitializeResult{
-		ProtocolVersion: "2024-11-05",
+		ProtocolVersion: protocolVersion,
+		ResultType:      "complete",
 		Capabilities: ServerCapabilities{
 			Tools: &ToolsCapability{
 				ListChanged: true,
@@ -264,7 +335,8 @@ func (s *Server) handleToolsList(ctx context.Context, params json.RawMessage) (i
 	}
 
 	return ToolsListResult{
-		Tools: tools,
+		Tools:      tools,
+		ResultType: "complete",
 	}, nil
 }
 
@@ -296,6 +368,7 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (i
 					Text: fmt.Sprintf("Echo: %s", message),
 				},
 			},
+			ResultType: "complete",
 		}, nil
 
 	default:

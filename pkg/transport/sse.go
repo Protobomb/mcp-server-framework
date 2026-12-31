@@ -8,21 +8,43 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
 
+// SSETransportOptions configures optional security controls for the SSE
+// transport (issue #23). The zero value preserves the historical listening
+// behavior except for CORS: no cross-origin access is granted.
+type SSETransportOptions struct {
+	// AllowedOrigins restricts CORS to these exact origins. Empty (default)
+	// means no cross-origin access: no Access-Control-Allow-Origin header is
+	// ever set.
+	AllowedOrigins []string
+
+	// ValidateBearerToken, when non-nil, requires a valid
+	// "Authorization: Bearer <token>" header on /sse and /message requests;
+	// the function returns true for accepted tokens. Nil (default) means no
+	// authentication — fine for localhost, NOT for network deployments
+	// (see the pinned 2026-07-28 authorization spec, umbrella #39). Note
+	// browser EventSource cannot send Authorization headers, so enabling
+	// this disables browser-based SSE clients by design.
+	ValidateBearerToken func(token string) bool
+}
+
 // SSETransport implements the Transport interface using Server-Sent Events
 type SSETransport struct {
-	addr           string
-	server         *http.Server
-	clients        map[string]*SSEClient
-	messages       chan []byte
-	done           chan struct{}
-	mu             sync.RWMutex
-	closed         bool
-	messageHandler func([]byte) ([]byte, error)
-	debug          bool
+	addr                string
+	server              *http.Server
+	clients             map[string]*SSEClient
+	messages            chan []byte
+	done                chan struct{}
+	mu                  sync.RWMutex
+	closed              bool
+	messageHandler      func([]byte) ([]byte, error)
+	debug               bool
+	allowedOrigins      map[string]struct{}
+	validateBearerToken func(token string) bool
 }
 
 // SSEClient represents a connected SSE client
@@ -52,24 +74,73 @@ func generateSessionID() string {
 
 // NewSSETransport creates a new SSE transport
 func NewSSETransport(addr string) *SSETransport {
-	return &SSETransport{
-		addr:     addr,
-		clients:  make(map[string]*SSEClient),
-		messages: make(chan []byte, 100),
-		done:     make(chan struct{}),
-		debug:    false,
+	return NewSSETransportWithOptions(addr, SSETransportOptions{})
+}
+
+// NewSSETransportWithOptions creates a new SSE transport with security
+// options (CORS allow-list, bearer-token validation).
+func NewSSETransportWithOptions(addr string, opts SSETransportOptions) *SSETransport {
+	t := &SSETransport{
+		addr:                addr,
+		clients:             make(map[string]*SSEClient),
+		messages:            make(chan []byte, 100),
+		done:                make(chan struct{}),
+		debug:               false,
+		allowedOrigins:      make(map[string]struct{}, len(opts.AllowedOrigins)),
+		validateBearerToken: opts.ValidateBearerToken,
 	}
+	for _, o := range opts.AllowedOrigins {
+		t.allowedOrigins[o] = struct{}{}
+	}
+	return t
 }
 
 // NewSSETransportWithDebug creates a new SSE transport with debug logging
 func NewSSETransportWithDebug(addr string, debug bool) *SSETransport {
-	return &SSETransport{
-		addr:     addr,
-		clients:  make(map[string]*SSEClient),
-		messages: make(chan []byte, 100),
-		done:     make(chan struct{}),
-		debug:    debug,
+	t := NewSSETransportWithOptions(addr, SSETransportOptions{})
+	t.debug = debug
+	return t
+}
+
+// applyCORS grants cross-origin access only to allow-listed origins (issue
+// #23). The historical wildcard is gone: an empty allow-list means no
+// cross-origin access at all.
+func (t *SSETransport) applyCORS(w http.ResponseWriter, r *http.Request) {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return
 	}
+	// The response depends on Origin whether or not it is allowed, so caches
+	// must key on it in both cases.
+	w.Header().Set("Vary", "Origin")
+	t.mu.RLock()
+	_, allowed := t.allowedOrigins[origin]
+	t.mu.RUnlock()
+	if !allowed {
+		return
+	}
+	w.Header().Set("Access-Control-Allow-Origin", origin)
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+}
+
+// requireAuth enforces bearer-token authentication when a validator is
+// configured (issue #23). Returns true when the request may proceed.
+func (t *SSETransport) requireAuth(w http.ResponseWriter, r *http.Request) bool {
+	t.mu.RLock()
+	validate := t.validateBearerToken
+	t.mu.RUnlock()
+	if validate == nil {
+		return true
+	}
+	const prefix = "Bearer "
+	auth := r.Header.Get("Authorization")
+	if !strings.HasPrefix(auth, prefix) || !validate(strings.TrimSpace(auth[len(prefix):])) {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return false
+	}
+	return true
 }
 
 // debugLog prints debug messages only when debug mode is enabled
@@ -84,6 +155,11 @@ func (t *SSETransport) SetMessageHandler(handler func([]byte) ([]byte, error)) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.messageHandler = handler
+}
+
+// SetDebug enables or disables debug logging
+func (t *SSETransport) SetDebug(debug bool) {
+	t.debug = debug
 }
 
 // Start starts the SSE transport
@@ -216,15 +292,18 @@ func (t *SSETransport) Close() error {
 func (t *SSETransport) handleSSE(w http.ResponseWriter, r *http.Request) {
 	t.debugLog("SSE connection request from %s", r.RemoteAddr)
 	t.debugLog("Request URL: %s", r.URL.String())
-	t.debugLog("Request headers: %v", r.Header)
+
+	// Authenticate before streaming anything (issue #23).
+	if !t.requireAuth(w, r) {
+		return
+	}
 
 	// Set SSE headers
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache, no-transform")
 	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	// CORS: allow-list only, no wildcard (issue #23)
+	t.applyCORS(w, r)
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -299,14 +378,17 @@ func (t *SSETransport) handleSSE(w http.ResponseWriter, r *http.Request) {
 func (t *SSETransport) handleMessage(w http.ResponseWriter, r *http.Request) {
 	t.debugLog("Message request from %s: %s %s", r.RemoteAddr, r.Method, r.URL.String())
 
-	// Set CORS headers
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	// Set CORS headers (allow-list only; no wildcard — issue #23)
+	t.applyCORS(w, r)
 
 	if r.Method == http.MethodOptions {
 		t.debugLog("OPTIONS request handled")
 		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	// Authenticate before processing any message (issue #23).
+	if !t.requireAuth(w, r) {
 		return
 	}
 
@@ -414,12 +496,11 @@ func (t *SSETransport) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// enableCORS enables CORS for all requests
+// enableCORS applies the configured CORS policy to all requests (issue #23:
+// allow-list only; the historical wildcard is gone).
 func (t *SSETransport) enableCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		t.applyCORS(w, r)
 
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusOK)

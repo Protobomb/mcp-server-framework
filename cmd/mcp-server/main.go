@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -27,7 +28,13 @@ func main() {
 		transportType = flag.String("transport", "http-streams", "Transport type: stdio, sse, or http-streams")
 		addr          = flag.String("addr", "8080", "Port for SSE/HTTP Streams transport (e.g., 8080)")
 		debug         = flag.Bool("debug", false, "Enable debug logging")
-		help          = flag.Bool("help", false, "Show help")
+		authToken     = flag.String("auth-token", "",
+			"Require this bearer token on SSE/HTTP-Streams transports "+
+				"(empty = NO authentication; not recommended for non-localhost deployments)")
+		allowedOrigins = flag.String("allowed-origins", "",
+			"Comma-separated list of origins allowed for CORS on SSE/HTTP-Streams transports "+
+				"(empty = no cross-origin access)")
+		help = flag.Bool("help", false, "Show help")
 	)
 	flag.Parse()
 
@@ -52,17 +59,48 @@ func main() {
 		}
 	}
 
+	// Build security options for the HTTP transports (issue #23).
+	var validateBearer func(token string) bool
+	if *authToken != "" {
+		validateBearer = func(token string) bool {
+			return subtle.ConstantTimeCompare([]byte(token), []byte(*authToken)) == 1
+		}
+	}
+	var origins []string
+	if *allowedOrigins != "" {
+		for _, o := range strings.Split(*allowedOrigins, ",") {
+			if trimmed := strings.TrimSpace(o); trimmed != "" {
+				origins = append(origins, trimmed)
+			}
+		}
+	}
+
 	// Create transport based on type
 	var t mcp.Transport
 	switch *transportType {
 	case "stdio":
 		t = transport.NewSTDIOTransport()
 	case transportSSE:
-		t = transport.NewSSETransportWithDebug(formattedAddr, debugMode)
+		sseTransport := transport.NewSSETransportWithOptions(formattedAddr, transport.SSETransportOptions{
+			AllowedOrigins:      origins,
+			ValidateBearerToken: validateBearer,
+		})
+		sseTransport.SetDebug(debugMode)
+		t = sseTransport
 	case transportHTTPStreams:
-		t = transport.NewHTTPStreamsTransportWithDebug(formattedAddr, debugMode)
+		httpTransport := transport.NewHTTPStreamsTransportWithOptions(formattedAddr, transport.HTTPStreamsTransportOptions{
+			AllowedOrigins:      origins,
+			ValidateBearerToken: validateBearer,
+		})
+		httpTransport.SetDebug(debugMode)
+		t = httpTransport
 	default:
 		log.Fatalf("Unknown transport type: %s", *transportType)
+	}
+
+	if (*transportType == transportSSE || *transportType == transportHTTPStreams) && *authToken == "" {
+		log.Printf("WARNING: no -auth-token configured — HTTP transports are UNAUTHENTICATED; " +
+			"restrict to localhost or set -auth-token (MCP 2026-07-28 authorization spec; see umbrella #39)")
 	}
 
 	// Create server
