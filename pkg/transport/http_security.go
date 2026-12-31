@@ -21,7 +21,13 @@ import (
 // http-streams binding also advertises Mcp-Session-Id). The origin lookup
 // runs under mu to match the original locking (allowedOrigins may be rebuilt
 // concurrently).
-func applyCORSHeaders(w http.ResponseWriter, r *http.Request, mu *sync.RWMutex, allowedOrigins map[string]struct{}, allowHeaders string) {
+func applyCORSHeaders(
+	w http.ResponseWriter,
+	r *http.Request,
+	mu *sync.RWMutex,
+	allowedOrigins map[string]struct{},
+	allowHeaders string,
+) {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
 		return
