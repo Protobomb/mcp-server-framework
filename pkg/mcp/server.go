@@ -3,8 +3,11 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"sort"
+	"strings"
 )
 
 // NewServer creates a new MCP server
@@ -13,6 +16,7 @@ func NewServer(transport Transport) *Server {
 		handlers:      make(map[string]Handler),
 		notifications: make(map[string]NotificationHandler),
 		transport:     transport,
+		tools:         make(map[string]*ToolRegistration),
 		// Default to the initialize-era revisions this framework actually
 		// speaks; 2024-11-05 is preferred for backward compatibility.
 		// Full 2026-07-28 stateless support is tracked in umbrella #39.
@@ -76,6 +80,66 @@ func (s *Server) GetNotificationHandler(method string) NotificationHandler {
 	return s.notifications[method]
 }
 
+// RegisterTool registers a tool together with its handler. The tool becomes
+// visible in tools/list and is dispatched by tools/call (issue #25).
+//
+// Validation: the name must be non-empty, the handler must be non-nil, and
+// the name must not already be registered (duplicate registration is an
+// error so that registration bugs surface instead of silently overwriting).
+// A nil InputSchema is replaced with an empty object schema.
+//
+// Once the server has started, a best-effort notifications/tools/list_changed
+// notification is sent to the client; a failure to deliver it never fails the
+// registration. Embedders that want to replace the built-in "echo" tool must
+// register their own before Start (the default registration only fills names
+// that are still free).
+//
+// Concurrency caveat: after Start, RegisterTool calls transport.Send from the
+// calling goroutine. On transports whose Send is not internally serialized,
+// this can interleave with response sends from message processing (the stdio
+// writer gains serialization with the pending atomic-send fix, PR #43);
+// serialize post-Start registrations or use a Send-serializing transport.
+func (s *Server) RegisterTool(tool Tool, handler ToolHandler) error {
+	if strings.TrimSpace(tool.Name) == "" {
+		return errors.New("mcp: tool name must not be empty")
+	}
+	if handler == nil {
+		return fmt.Errorf("mcp: tool %q: handler must not be nil", tool.Name)
+	}
+	if tool.InputSchema == nil {
+		tool.InputSchema = map[string]interface{}{"type": "object"}
+	}
+
+	s.toolsMu.Lock()
+	if s.tools == nil {
+		s.tools = make(map[string]*ToolRegistration)
+	}
+	if _, exists := s.tools[tool.Name]; exists {
+		s.toolsMu.Unlock()
+		return fmt.Errorf("mcp: tool %q is already registered", tool.Name)
+	}
+	s.tools[tool.Name] = &ToolRegistration{Tool: tool, Handler: handler}
+	started := s.started
+	s.toolsMu.Unlock()
+
+	if started {
+		// Best effort: a client that cannot receive notifications yet must
+		// not fail the registration.
+		if err := s.SendNotification("notifications/tools/list_changed", nil); err != nil {
+			log.Printf("mcp: failed to send tools/list_changed after registering %q: %v", tool.Name, err)
+		}
+	}
+	return nil
+}
+
+// HasTool reports whether a tool with the given name is registered.
+func (s *Server) HasTool(name string) bool {
+	s.toolsMu.RLock()
+	defer s.toolsMu.RUnlock()
+	_, ok := s.tools[name]
+	return ok
+}
+
 // Start starts the MCP server
 func (s *Server) Start(ctx context.Context) error {
 	// Register default handlers
@@ -85,6 +149,11 @@ func (s *Server) Start(ctx context.Context) error {
 	if err := s.transport.Start(ctx); err != nil {
 		return fmt.Errorf("failed to start transport: %w", err)
 	}
+
+	// From here on, RegisterTool emits list_changed notifications.
+	s.toolsMu.Lock()
+	s.started = true
+	s.toolsMu.Unlock()
 
 	// Start message processing
 	go s.processMessages(ctx)
@@ -254,6 +323,43 @@ func (s *Server) registerDefaultHandlers() {
 	if s.GetHandler("server/discover") == nil {
 		s.RegisterHandler("server/discover", s.handleServerDiscover)
 	}
+
+	// Built-in echo tool, unless an embedder registered their own "echo"
+	// before Start. Skip silently when taken: a duplicate at this point is
+	// the expected outcome for embedders that provide their own echo, not
+	// an error worth logging.
+	if !s.HasTool("echo") {
+		echoTool, echoHandler := builtinEchoTool()
+		if err := s.RegisterTool(echoTool, echoHandler); err != nil {
+			log.Printf("mcp: built-in echo tool not registered: %v", err)
+		}
+	}
+}
+
+// builtinEchoTool returns the built-in echo tool definition and handler.
+func builtinEchoTool() (Tool, ToolHandler) {
+	tool := Tool{
+		Name:        "echo",
+		Description: "Echo back the provided message",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"message": map[string]interface{}{
+					"type":        "string",
+					"description": "The message to echo back",
+				},
+			},
+			"required": []string{"message"},
+		},
+	}
+	handler := func(ctx context.Context, arguments map[string]interface{}) (*ToolResult, error) {
+		message, ok := arguments["message"].(string)
+		if !ok {
+			return nil, NewInvalidParamsError("Missing or invalid 'message' argument")
+		}
+		return NewTextToolResult(fmt.Sprintf("Echo: %s", message)), nil
+	}
+	return tool, handler
 }
 
 // handleServerDiscover answers the 2026-07-28 server/discover RPC.
@@ -314,25 +420,17 @@ func (s *Server) handleInitialized(ctx context.Context, params json.RawMessage) 
 	return nil
 }
 
-// handleToolsList handles the tools/list request
+// handleToolsList handles the tools/list request from the tool registry
+// (issue #25). Tools are sorted by name for a stable listing.
 func (s *Server) handleToolsList(ctx context.Context, params json.RawMessage) (interface{}, error) {
-	// Return a list of available tools
-	tools := []Tool{
-		{
-			Name:        "echo",
-			Description: "Echo back the provided message",
-			InputSchema: map[string]interface{}{
-				"type": "object",
-				"properties": map[string]interface{}{
-					"message": map[string]interface{}{
-						"type":        "string",
-						"description": "The message to echo back",
-					},
-				},
-				"required": []string{"message"},
-			},
-		},
+	s.toolsMu.RLock()
+	tools := make([]Tool, 0, len(s.tools))
+	for _, reg := range s.tools {
+		tools = append(tools, reg.Tool)
 	}
+	s.toolsMu.RUnlock()
+
+	sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
 
 	return ToolsListResult{
 		Tools:      tools,
@@ -340,43 +438,78 @@ func (s *Server) handleToolsList(ctx context.Context, params json.RawMessage) (i
 	}, nil
 }
 
-// handleToolsCall handles the tools/call request
+// handleToolsCall handles the tools/call request by dispatching to the
+// registered tool's handler (issue #25).
+//
+// Error mapping: a handler returning an *RPCError passes through unchanged
+// (e.g. the built-in echo's InvalidParams for a missing argument); any other
+// handler error becomes an InternalError JSON-RPC error. Expected, tool-level
+// failures should be reported by the handler as a *ToolResult with IsError
+// set, per the MCP tools spec, so the client can surface them to the model.
 func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (interface{}, error) {
 	var callParams ToolsCallParams
-	if err := json.Unmarshal(params, &callParams); err != nil {
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &callParams); err != nil {
+			return nil, &RPCError{
+				Code:    InvalidParams,
+				Message: "Invalid tool call parameters",
+			}
+		}
+	}
+	if callParams.Name == "" {
 		return nil, &RPCError{
 			Code:    InvalidParams,
-			Message: "Invalid tool call parameters",
+			Message: "Missing tool name",
 		}
 	}
 
-	switch callParams.Name {
-	case "echo":
-		// Handle echo tool
-		message, ok := callParams.Arguments["message"].(string)
-		if !ok {
-			return nil, &RPCError{
-				Code:    InvalidParams,
-				Message: "Missing or invalid 'message' argument",
-			}
-		}
-
-		return ToolsCallResult{
-			Content: []Content{
-				{
-					Type: "text",
-					Text: fmt.Sprintf("Echo: %s", message),
-				},
-			},
-			ResultType: "complete",
-		}, nil
-
-	default:
+	s.toolsMu.RLock()
+	reg, ok := s.tools[callParams.Name]
+	s.toolsMu.RUnlock()
+	if !ok {
 		return nil, &RPCError{
 			Code:    InvalidParams,
 			Message: fmt.Sprintf("Unknown tool: %s", callParams.Name),
 		}
 	}
+
+	arguments := callParams.Arguments
+	if arguments == nil {
+		arguments = map[string]interface{}{}
+	}
+
+	result, err := reg.Handler(ctx, arguments)
+	if err != nil {
+		var rpcErr *RPCError
+		if errors.As(err, &rpcErr) {
+			return nil, rpcErr
+		}
+		return nil, &RPCError{
+			Code:    InternalError,
+			Message: fmt.Sprintf("Tool execution failed: %v", err),
+		}
+	}
+	if result == nil {
+		return nil, &RPCError{
+			Code:    InternalError,
+			Message: fmt.Sprintf("Tool %q returned no result", callParams.Name),
+		}
+	}
+
+	// The MCP CallToolResult schema requires content to be an array; a
+	// handler returning isError-only or structuredContent-only results
+	// leaves Content nil, which would marshal as null (review MINOR, PR #49).
+	content := result.Content
+	if content == nil {
+		content = []Content{}
+	}
+
+	return ToolsCallResult{
+		Content:           content,
+		IsError:           result.IsError,
+		StructuredContent: result.StructuredContent,
+		ResultType:        "complete",
+	}, nil
 }
 
 // Utility functions for creating common responses
