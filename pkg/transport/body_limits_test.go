@@ -85,6 +85,48 @@ func TestSSEMessageBodyTooLarge(t *testing.T) {
 	}
 }
 
+// TestHTTPStreamsGarbageOverCapIs400 asserts the documented behaviour: a
+// body that is invalid JSON fails syntax before the cap matters → 400, not
+// 413 (the cap protects memory; syntax errors are the caller's problem).
+func TestHTTPStreamsGarbageOverCapIs400(t *testing.T) {
+	body := strings.Repeat("x", MaxRequestBodySize+1)
+	tr := NewHTTPStreamsTransport(":8080")
+	req := httptest.NewRequest("POST", "/mcp", strings.NewReader(body))
+	w := httptest.NewRecorder()
+	tr.handleMessage(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("want 400 for garbage over cap, got %d", w.Code)
+	}
+}
+
+// TestSSEMessageBodyAtLimitProceeds asserts the cap boundary on the SSE
+// transport: exactly MaxRequestBodySize valid bytes is accepted (not 413).
+func TestSSEMessageBodyAtLimitProceeds(t *testing.T) {
+	prefix := `{"jsonrpc":"2.0","id":1,"method":"ping","pad":"`
+	suffix := `"}`
+	pad := MaxRequestBodySize - len(prefix) - len(suffix)
+	body := prefix + strings.Repeat("p", pad) + suffix
+	if len(body) != MaxRequestBodySize {
+		t.Fatalf("test fixture size %d != cap %d", len(body), MaxRequestBodySize)
+	}
+
+	tr := NewSSETransport(":8080")
+	tr.mu.Lock()
+	tr.clients["test-session"] = &SSEClient{
+		id:       "test-session",
+		messages: make(chan []byte, 1),
+		done:     make(chan struct{}),
+	}
+	tr.mu.Unlock()
+
+	req := httptest.NewRequest("POST", "/message?sessionId=test-session", strings.NewReader(body))
+	w := httptest.NewRecorder()
+	tr.handleMessage(w, req)
+	if w.Code == http.StatusRequestEntityTooLarge {
+		t.Errorf("body at the cap must not 413 (got %d)", w.Code)
+	}
+}
+
 // TestSSEMessageBodyWithinLimitProceeds asserts a normal-size body on a valid
 // session is accepted (202) and not 413.
 func TestSSEMessageBodyWithinLimitProceeds(t *testing.T) {

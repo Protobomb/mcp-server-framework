@@ -38,16 +38,17 @@ type HTTPStreamSession struct {
 }
 
 // MaxRequestBodySize caps the JSON-RPC request body accepted by the HTTP
-// transports (issue #28). It matches the stdio framing cap
-// (stdioframing.DefaultMaxLineSize, 16 MiB) so both bindings agree on the
-// maximum MCP payload. Bodies over the cap are rejected with 413.
+// transports (issue #28): 16 MiB, the same cap the stdio large-message fix
+// (#20) applies to stdio frames, so both bindings agree on the maximum MCP
+// payload. Bodies over the cap are rejected with 413.
 const MaxRequestBodySize = 16 << 20
 
 // newServerTimeouts returns the http.Server timeouts shared by both HTTP
 // transports (issue #28). Deliberately NO WriteTimeout: the SSE/HTTP-streams
 // bindings hold long-lived streaming responses, and a write deadline would
-// sever them. ReadTimeout bounds slow-body attacks on the request read;
-// IdleTimeout reaps idle keep-alive connections.
+// sever them. ReadTimeout bounds slow-body attacks on the request read (a
+// slow client uploading a legitimate 16 MiB payload can be cut mid-body past
+// 60s — an accepted tradeoff); IdleTimeout reaps idle keep-alive connections.
 func newServerTimeouts() (readTimeout, idleTimeout time.Duration) {
 	return 60 * time.Second, 90 * time.Second
 }
