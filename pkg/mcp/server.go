@@ -57,8 +57,8 @@ func (s *Server) GetNotificationHandler(method string) NotificationHandler {
 // Concurrency caveat: after Start, RegisterTool calls transport.Send from the
 // calling goroutine. On transports whose Send is not internally serialized,
 // this can interleave with response sends from message processing (the stdio
-// writer is serialized by the atomic-send fix in PR #43); serialize
-// post-Start registrations or use a Send-serializing transport.
+// writer gains serialization with the pending atomic-send fix, PR #43);
+// serialize post-Start registrations or use a Send-serializing transport.
 func (s *Server) RegisterTool(tool Tool, handler ToolHandler) error {
 	if strings.TrimSpace(tool.Name) == "" {
 		return errors.New("mcp: tool name must not be empty")
