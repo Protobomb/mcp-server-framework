@@ -10,11 +10,14 @@ import (
 	"time"
 )
 
+// recvSentTimeout bounds how long recvSent waits for a sent message.
+const recvSentTimeout = 2 * time.Second
+
 // recvSent returns the next message the transport sent, as a decoded JSON
-// object, waiting up to timeout. Fails the test on timeout or bad JSON.
-func recvSent(t *testing.T, tr *MockTransport, timeout time.Duration) map[string]interface{} {
+// object, waiting up to recvSentTimeout. Fails the test on timeout or bad JSON.
+func recvSent(t *testing.T, tr *MockTransport) map[string]interface{} {
 	t.Helper()
-	deadline := time.After(timeout)
+	deadline := time.After(recvSentTimeout)
 	for {
 		select {
 		case msg := <-tr.sendChan:
@@ -249,7 +252,7 @@ func TestBuiltinEchoEndToEnd(t *testing.T) {
 	// tools/list must include the built-in echo tool.
 	req, _ := json.Marshal(JSONRPCRequest{JSONRPC: JSONRPCVersion, ID: 1, Method: "tools/list"})
 	tr.SendMessage(req)
-	resp := recvSent(t, tr, 2*time.Second)
+	resp := recvSent(t, tr)
 	respBody, _ := json.Marshal(resp["result"])
 	var listRes ToolsListResult
 	if err := json.Unmarshal(respBody, &listRes); err != nil {
@@ -263,7 +266,7 @@ func TestBuiltinEchoEndToEnd(t *testing.T) {
 	callParams, _ := json.Marshal(ToolsCallParams{Name: "echo", Arguments: map[string]interface{}{"message": "hello"}})
 	req, _ = json.Marshal(JSONRPCRequest{JSONRPC: JSONRPCVersion, ID: 2, Method: "tools/call", Params: callParams})
 	tr.SendMessage(req)
-	resp = recvSent(t, tr, 2*time.Second)
+	resp = recvSent(t, tr)
 	respBody, _ = json.Marshal(resp["result"])
 	var callRes ToolsCallResult
 	if err := json.Unmarshal(respBody, &callRes); err != nil {
@@ -277,7 +280,7 @@ func TestBuiltinEchoEndToEnd(t *testing.T) {
 	callParams, _ = json.Marshal(ToolsCallParams{Name: "echo"})
 	req, _ = json.Marshal(JSONRPCRequest{JSONRPC: JSONRPCVersion, ID: 3, Method: "tools/call", Params: callParams})
 	tr.SendMessage(req)
-	resp = recvSent(t, tr, 2*time.Second)
+	resp = recvSent(t, tr)
 	errObj, ok := resp["error"].(map[string]interface{})
 	if !ok {
 		t.Fatalf("want JSON-RPC error for missing argument, got %v", resp)
@@ -315,7 +318,7 @@ func TestRegisterToolListChangedNotification(t *testing.T) {
 	if err := srv.RegisterTool(Tool{Name: "late"}, handler); err != nil {
 		t.Fatalf("register late: %v", err)
 	}
-	notif := recvSent(t, tr, 2*time.Second)
+	notif := recvSent(t, tr)
 	if method, _ := notif["method"].(string); method != "notifications/tools/list_changed" {
 		t.Errorf("want notifications/tools/list_changed, got %v", notif)
 	}
