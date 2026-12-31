@@ -113,13 +113,14 @@ func TestToolsCallDispatch(t *testing.T) {
 
 	var gotArgs map[string]interface{}
 	var gotArgsNil bool
-	if err := srv.RegisterTool(Tool{Name: "capture"}, func(ctx context.Context, arguments map[string]interface{}) (*ToolResult, error) {
+	captureHandler := func(ctx context.Context, arguments map[string]interface{}) (*ToolResult, error) {
 		gotArgs = arguments
 		if arguments == nil {
 			gotArgsNil = true
 		}
 		return NewTextToolResult("captured"), nil
-	}); err != nil {
+	}
+	if err := srv.RegisterTool(Tool{Name: "capture"}, captureHandler); err != nil {
 		t.Fatalf("register: %v", err)
 	}
 
@@ -366,9 +367,10 @@ func TestUserEchoSurvivesStart(t *testing.T) {
 // (review MINOR, PR #49).
 func TestToolsCallWrappedRPCErrorPassthrough(t *testing.T) {
 	srv := NewServer(NewMockTransport())
-	if err := srv.RegisterTool(Tool{Name: "wrapped"}, func(ctx context.Context, arguments map[string]interface{}) (*ToolResult, error) {
+	wrappedHandler := func(ctx context.Context, arguments map[string]interface{}) (*ToolResult, error) {
 		return nil, fmt.Errorf("validating arguments: %w", NewInvalidParamsError("bad argument"))
-	}); err != nil {
+	}
+	if err := srv.RegisterTool(Tool{Name: "wrapped"}, wrappedHandler); err != nil {
 		t.Fatalf("register: %v", err)
 	}
 
@@ -388,9 +390,10 @@ func TestToolsCallWrappedRPCErrorPassthrough(t *testing.T) {
 // structuredContent passes through when set.
 func TestToolsCallNilContentDefaultsToEmptyArray(t *testing.T) {
 	srv := NewServer(NewMockTransport())
-	if err := srv.RegisterTool(Tool{Name: "structured"}, func(ctx context.Context, arguments map[string]interface{}) (*ToolResult, error) {
+	structuredHandler := func(ctx context.Context, arguments map[string]interface{}) (*ToolResult, error) {
 		return &ToolResult{StructuredContent: map[string]interface{}{"answer": 42}}, nil
-	}); err != nil {
+	}
+	if err := srv.RegisterTool(Tool{Name: "structured"}, structuredHandler); err != nil {
 		t.Fatalf("register: %v", err)
 	}
 

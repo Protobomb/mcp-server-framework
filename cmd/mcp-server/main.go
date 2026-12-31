@@ -246,13 +246,14 @@ func registerExampleHandlers(server *mcp.Server) error {
 			"required": []string{"message"},
 		},
 	}
-	if err := server.RegisterTool(echoTool, func(ctx context.Context, arguments map[string]interface{}) (*mcp.ToolResult, error) {
+	echoHandler := func(ctx context.Context, arguments map[string]interface{}) (*mcp.ToolResult, error) {
 		message, ok := arguments["message"].(string)
 		if !ok {
 			return nil, mcp.NewInvalidParamsError("Missing or invalid 'message' parameter")
 		}
 		return mcp.NewTextToolResult("Echo: " + message), nil
-	}); err != nil {
+	}
+	if err := server.RegisterTool(echoTool, echoHandler); err != nil {
 		return err
 	}
 
@@ -279,7 +280,7 @@ func registerExampleHandlers(server *mcp.Server) error {
 			"required": []string{"operation", "a", "b"},
 		},
 	}
-	if err := server.RegisterTool(mathTool, func(ctx context.Context, arguments map[string]interface{}) (*mcp.ToolResult, error) {
+	mathHandler := func(ctx context.Context, arguments map[string]interface{}) (*mcp.ToolResult, error) {
 		operation, ok := arguments["operation"].(string)
 		if !ok {
 			return nil, mcp.NewInvalidParamsError("Missing or invalid 'operation' parameter")
@@ -313,7 +314,8 @@ func registerExampleHandlers(server *mcp.Server) error {
 		}
 
 		return mcp.NewTextToolResult(fmt.Sprintf("%.2f", result)), nil
-	}); err != nil {
+	}
+	if err := server.RegisterTool(mathTool, mathHandler); err != nil {
 		return err
 	}
 

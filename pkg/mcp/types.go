@@ -151,7 +151,7 @@ type Tool struct {
 	Annotations  *ToolAnnotations       `json:"annotations,omitempty"`
 }
 
-// ToolAnnotations carries optional per-tool behaviour hints (MCP tools spec).
+// ToolAnnotations carries optional per-tool behavior hints (MCP tools spec).
 type ToolAnnotations struct {
 	Title           string `json:"title,omitempty"`
 	ReadOnlyHint    *bool  `json:"readOnlyHint,omitempty"`
