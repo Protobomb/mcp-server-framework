@@ -131,7 +131,14 @@ func (s *Server) processMessages(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case message := <-s.transport.Receive():
+		case message, ok := <-s.transport.Receive():
+			if !ok {
+				// The transport closed its receive channel (e.g. the stdio
+				// read loop hit EOF or Close() ran). Reading from a closed
+				// channel yields immediately, so continuing here would spin
+				// at 100% CPU forever (issue #21). Stop processing.
+				return
+			}
 			if len(message) == 0 {
 				continue
 			}
