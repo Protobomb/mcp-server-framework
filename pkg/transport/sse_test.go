@@ -206,17 +206,19 @@ func TestSSETransportClose(t *testing.T) {
 }
 
 func TestSSETransportCORS(t *testing.T) {
+	// Default transport: no allowed origins -> no cross-origin access at
+	// all (issue #23: wildcard CORS removed).
 	transport := NewSSETransport(":8080")
 
-	// Create a test handler
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 
 	corsHandler := transport.enableCORS(handler)
 
-	// Test OPTIONS request
+	// OPTIONS with an Origin that is not allowed: no CORS grant headers.
 	req := httptest.NewRequest("OPTIONS", "/test", http.NoBody)
+	req.Header.Set("Origin", "http://evil.example")
 	w := httptest.NewRecorder()
 
 	corsHandler.ServeHTTP(w, req)
@@ -224,17 +226,35 @@ func TestSSETransportCORS(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Errorf("Expected status 200 for OPTIONS, got %d", w.Code)
 	}
-
-	// Check CORS headers
-	if w.Header().Get("Access-Control-Allow-Origin") != "*" {
-		t.Error("CORS Allow-Origin header not set correctly")
+	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Errorf("Expected no Allow-Origin for non-allowed origin, got %q", got)
 	}
 
-	if w.Header().Get("Access-Control-Allow-Methods") == "" {
+	// Transport with an allow-list: allowed origin is echoed, Vary set.
+	configured := NewSSETransportWithOptions(":8080", SSETransportOptions{
+		AllowedOrigins: []string{"https://app.example"},
+	})
+	corsHandler2 := configured.enableCORS(handler)
+
+	req2 := httptest.NewRequest("OPTIONS", "/test", http.NoBody)
+	req2.Header.Set("Origin", "https://app.example")
+	w2 := httptest.NewRecorder()
+
+	corsHandler2.ServeHTTP(w2, req2)
+
+	if w2.Code != http.StatusOK {
+		t.Errorf("Expected status 200 for OPTIONS, got %d", w2.Code)
+	}
+	if got := w2.Header().Get("Access-Control-Allow-Origin"); got != "https://app.example" {
+		t.Errorf("Expected echoed Allow-Origin, got %q", got)
+	}
+	if w2.Header().Get("Vary") == "" {
+		t.Error("Vary header not set for origin-dependent response")
+	}
+	if w2.Header().Get("Access-Control-Allow-Methods") == "" {
 		t.Error("CORS Allow-Methods header not set")
 	}
-
-	if w.Header().Get("Access-Control-Allow-Headers") == "" {
+	if w2.Header().Get("Access-Control-Allow-Headers") == "" {
 		t.Error("CORS Allow-Headers header not set")
 	}
 }
