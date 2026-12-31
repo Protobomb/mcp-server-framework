@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -176,10 +177,13 @@ func (t *SSETransport) Start(ctx context.Context) error {
 	mux.HandleFunc("/message", t.handleMessage)
 	mux.HandleFunc("/health", t.handleHealth)
 
+	readTimeout, idleTimeout := newServerTimeouts()
 	t.server = &http.Server{
 		Addr:              t.addr,
 		Handler:           t.enableCORS(mux),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       readTimeout,
+		IdleTimeout:       idleTimeout,
 	}
 
 	// Start the server in a goroutine
@@ -417,8 +421,16 @@ func (t *SSETransport) handleMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Cap the request body before parsing (issue #28).
+	r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBodySize)
+
 	var message json.RawMessage
 	if err := json.NewDecoder(r.Body).Decode(&message); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "Request entity too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "Invalid JSON", http.StatusBadRequest)
 		return
 	}
