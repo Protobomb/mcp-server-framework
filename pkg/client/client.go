@@ -2,9 +2,9 @@
 package client
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/protobomb/mcp-server-framework/pkg/internal/stdioframing"
 	"github.com/protobomb/mcp-server-framework/pkg/mcp"
 )
 
@@ -265,7 +266,7 @@ func (c *Client) processResponses(ctx context.Context) {
 type STDIOTransport struct {
 	reader  io.Reader
 	writer  io.Writer
-	scanner *bufio.Scanner
+	framing *stdioframing.Reader
 	mu      sync.Mutex
 }
 
@@ -274,7 +275,7 @@ func NewSTDIOTransport(reader io.Reader, writer io.Writer) *STDIOTransport {
 	return &STDIOTransport{
 		reader:  reader,
 		writer:  writer,
-		scanner: bufio.NewScanner(reader),
+		framing: stdioframing.NewReader(reader, stdioframing.DefaultMaxLineSize),
 	}
 }
 
@@ -294,20 +295,25 @@ func (t *STDIOTransport) Send(request *mcp.JSONRPCRequest) error {
 
 // Receive receives a response over STDIO
 func (t *STDIOTransport) Receive() (*mcp.JSONRPCResponse, error) {
-	if !t.scanner.Scan() {
-		if err := t.scanner.Err(); err != nil {
+	for {
+		line, err := t.framing.NextLine()
+		if err != nil {
+			if errors.Is(err, stdioframing.ErrLineTooLarge) {
+				// Drop the oversized frame and keep reading; the transport
+				// stays usable (pre-fix, any response over the 64 KiB
+				// bufio.Scanner cap killed the read loop — issue #20).
+				continue
+			}
 			return nil, err
 		}
-		return nil, io.EOF
-	}
 
-	line := t.scanner.Text()
-	var response mcp.JSONRPCResponse
-	if err := json.Unmarshal([]byte(line), &response); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
-	}
+		var response mcp.JSONRPCResponse
+		if err := json.Unmarshal(line, &response); err != nil {
+			return nil, fmt.Errorf("failed to unmarshal response: %w", err)
+		}
 
-	return &response, nil
+		return &response, nil
+	}
 }
 
 // Close closes the STDIO transport
