@@ -19,8 +19,8 @@ import (
 // (issue #23). The historical wildcard is gone: an empty allow-list means no
 // cross-origin access at all. allowHeaders is transport-specific (the
 // http-streams binding also advertises Mcp-Session-Id). The origin lookup
-// runs under mu to match the original locking (allowedOrigins may be rebuilt
-// concurrently).
+// runs under mu, matching the original locking: nothing rebuilds
+// allowedOrigins today, but the lookup stays lock-safe if that ever changes.
 func applyCORSHeaders(
 	w http.ResponseWriter,
 	r *http.Request,

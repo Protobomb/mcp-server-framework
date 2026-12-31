@@ -106,7 +106,10 @@ func NewSSETransportWithDebug(addr string, debug bool) *SSETransport {
 // #23). The shared implementation lives in applyCORSHeaders (http_security.go)
 // so the two HTTP transports cannot drift apart (issue #54).
 func (t *SSETransport) applyCORS(w http.ResponseWriter, r *http.Request) {
-	applyCORSHeaders(w, r, &t.mu, t.allowedOrigins, "Content-Type, Authorization")
+	t.mu.RLock()
+	origins := t.allowedOrigins
+	t.mu.RUnlock()
+	applyCORSHeaders(w, r, &t.mu, origins, "Content-Type, Authorization")
 }
 
 // requireAuth enforces bearer-token authentication when a validator is

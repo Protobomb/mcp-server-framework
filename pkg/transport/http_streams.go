@@ -107,7 +107,10 @@ func NewHTTPStreamsTransportWithDebug(addr string, debug bool) *HTTPStreamsTrans
 // so the two HTTP transports cannot drift apart (issue #54); this binding's
 // allow-headers list additionally advertises Mcp-Session-Id.
 func (t *HTTPStreamsTransport) applyCORS(w http.ResponseWriter, r *http.Request) {
-	applyCORSHeaders(w, r, &t.mu, t.allowedOrigins, "Content-Type, Authorization, Mcp-Session-Id")
+	t.mu.RLock()
+	origins := t.allowedOrigins
+	t.mu.RUnlock()
+	applyCORSHeaders(w, r, &t.mu, origins, "Content-Type, Authorization, Mcp-Session-Id")
 }
 
 // requireAuth enforces bearer-token authentication when a validator is
