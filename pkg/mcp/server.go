@@ -149,7 +149,7 @@ func (s *Server) handleMessage(ctx context.Context, message []byte) {
 		if request.ID != nil {
 			// This is a request
 			log.Printf("Handling as request: %s", request.Method)
-			s.handleRequest(ctx, request)
+			s.handleRequest(ctx, &request)
 		} else {
 			// This is a notification
 			log.Printf("Handling as notification: %s", request.Method)
@@ -174,7 +174,7 @@ func (s *Server) handleMessage(ctx context.Context, message []byte) {
 }
 
 // handleRequest handles a JSON-RPC request
-func (s *Server) handleRequest(ctx context.Context, request JSONRPCRequest) {
+func (s *Server) handleRequest(ctx context.Context, request *JSONRPCRequest) {
 	response := JSONRPCResponse{
 		JSONRPC: JSONRPCVersion,
 		ID:      request.ID,
