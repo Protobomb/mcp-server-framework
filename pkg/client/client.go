@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -244,8 +245,13 @@ func (c *Client) processResponses(ctx context.Context) {
 				continue
 			}
 
+			// JSON decoding turns numeric response IDs into float64, while
+			// pending requests are keyed by the int IDs assigned in Call.
+			// Normalize before matching, otherwise no response ever correlates.
+			key := normalizeResponseID(resp.ID)
+
 			c.mu.RLock()
-			if respChan, exists := c.pending[resp.ID]; exists {
+			if respChan, exists := c.pending[key]; exists {
 				select {
 				case respChan <- resp:
 				default:
@@ -255,10 +261,24 @@ func (c *Client) processResponses(ctx context.Context) {
 			c.mu.RUnlock()
 
 			c.mu.Lock()
-			delete(c.pending, resp.ID)
+			delete(c.pending, key)
 			c.mu.Unlock()
 		}
 	}
+}
+
+// normalizeResponseID converts a JSON-decoded response ID into the canonical
+// form used as pending-request keys. encoding/json decodes JSON numbers into
+// float64, so a response ID that originated from an int request ID comes back
+// as float64 and never matches the int key (issue #19). Integral float64
+// values are converted back to int; other IDs (strings, non-integral numbers,
+// nil) are returned unchanged.
+func normalizeResponseID(id interface{}) interface{} {
+	if f, ok := id.(float64); ok && f == math.Trunc(f) &&
+		f >= float64(math.MinInt) && f <= float64(math.MaxInt) {
+		return int(f)
+	}
+	return id
 }
 
 // STDIOTransport implements Transport for STDIO communication
