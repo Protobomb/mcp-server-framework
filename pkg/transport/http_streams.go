@@ -9,21 +9,41 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
 
+// HTTPStreamsTransportOptions configures optional security controls for the
+// HTTP Streams transport (issue #23). The zero value preserves the historical
+// listening behavior except for CORS: no cross-origin access is granted.
+type HTTPStreamsTransportOptions struct {
+	// AllowedOrigins restricts CORS to these exact origins. Empty (default)
+	// means no cross-origin access: no Access-Control-Allow-Origin header is
+	// ever set.
+	AllowedOrigins []string
+
+	// ValidateBearerToken, when non-nil, requires a valid
+	// "Authorization: Bearer <token>" header on /mcp requests; the function
+	// returns true for accepted tokens. Nil (default) means no
+	// authentication — fine for localhost, NOT for network deployments
+	// (see the pinned 2026-07-28 authorization spec, umbrella #39).
+	ValidateBearerToken func(token string) bool
+}
+
 // HTTPStreamsTransport implements the Transport interface using HTTP Streams
 type HTTPStreamsTransport struct {
-	addr           string
-	server         *http.Server
-	sessions       map[string]*HTTPStreamSession
-	messages       chan []byte
-	done           chan struct{}
-	mu             sync.RWMutex
-	closed         bool
-	messageHandler func([]byte) ([]byte, error)
-	debug          bool
+	addr                string
+	server              *http.Server
+	sessions            map[string]*HTTPStreamSession
+	messages            chan []byte
+	done                chan struct{}
+	mu                  sync.RWMutex
+	closed              bool
+	messageHandler      func([]byte) ([]byte, error)
+	debug               bool
+	allowedOrigins      map[string]struct{}
+	validateBearerToken func(token string) bool
 }
 
 // HTTPStreamSession represents a client session with SSE stream
@@ -38,24 +58,73 @@ type HTTPStreamSession struct {
 
 // NewHTTPStreamsTransport creates a new HTTP Streams transport
 func NewHTTPStreamsTransport(addr string) *HTTPStreamsTransport {
-	return &HTTPStreamsTransport{
-		addr:     addr,
-		sessions: make(map[string]*HTTPStreamSession),
-		messages: make(chan []byte, 100),
-		done:     make(chan struct{}),
-		debug:    false,
+	return NewHTTPStreamsTransportWithOptions(addr, HTTPStreamsTransportOptions{})
+}
+
+// NewHTTPStreamsTransportWithOptions creates a new HTTP Streams transport with
+// security options (CORS allow-list, bearer-token validation).
+func NewHTTPStreamsTransportWithOptions(addr string, opts HTTPStreamsTransportOptions) *HTTPStreamsTransport {
+	t := &HTTPStreamsTransport{
+		addr:                addr,
+		sessions:            make(map[string]*HTTPStreamSession),
+		messages:            make(chan []byte, 100),
+		done:                make(chan struct{}),
+		debug:               false,
+		allowedOrigins:      make(map[string]struct{}, len(opts.AllowedOrigins)),
+		validateBearerToken: opts.ValidateBearerToken,
 	}
+	for _, o := range opts.AllowedOrigins {
+		t.allowedOrigins[o] = struct{}{}
+	}
+	return t
 }
 
 // NewHTTPStreamsTransportWithDebug creates a new HTTP Streams transport with debug logging
 func NewHTTPStreamsTransportWithDebug(addr string, debug bool) *HTTPStreamsTransport {
-	return &HTTPStreamsTransport{
-		addr:     addr,
-		sessions: make(map[string]*HTTPStreamSession),
-		messages: make(chan []byte, 100),
-		done:     make(chan struct{}),
-		debug:    debug,
+	t := NewHTTPStreamsTransportWithOptions(addr, HTTPStreamsTransportOptions{})
+	t.debug = debug
+	return t
+}
+
+// applyCORS grants cross-origin access only to allow-listed origins (issue
+// #23). The historical wildcard is gone: an empty allow-list means no
+// cross-origin access at all.
+func (t *HTTPStreamsTransport) applyCORS(w http.ResponseWriter, r *http.Request) {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return
 	}
+	// The response depends on Origin whether or not it is allowed, so caches
+	// must key on it in both cases.
+	w.Header().Set("Vary", "Origin")
+	t.mu.RLock()
+	_, allowed := t.allowedOrigins[origin]
+	t.mu.RUnlock()
+	if !allowed {
+		return
+	}
+	w.Header().Set("Access-Control-Allow-Origin", origin)
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Mcp-Session-Id")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+}
+
+// requireAuth enforces bearer-token authentication when a validator is
+// configured (issue #23). Returns true when the request may proceed.
+func (t *HTTPStreamsTransport) requireAuth(w http.ResponseWriter, r *http.Request) bool {
+	t.mu.RLock()
+	validate := t.validateBearerToken
+	t.mu.RUnlock()
+	if validate == nil {
+		return true
+	}
+	const prefix = "Bearer "
+	auth := r.Header.Get("Authorization")
+	if !strings.HasPrefix(auth, prefix) || !validate(strings.TrimSpace(auth[len(prefix):])) {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return false
+	}
+	return true
 }
 
 // SetMessageHandler sets the message handler function
@@ -185,16 +254,19 @@ func (t *HTTPStreamsTransport) handleMCP(w http.ResponseWriter, r *http.Request)
 		log.Printf("[HTTP-STREAMS] MCP request from %s: %s %s", r.RemoteAddr, r.Method, r.URL.String())
 	}
 
-	// Set CORS headers
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Mcp-Session-Id")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	// Set CORS headers (allow-list only; no wildcard — issue #23)
+	t.applyCORS(w, r)
 
 	if r.Method == http.MethodOptions {
 		if t.debug {
 			log.Printf("[HTTP-STREAMS] OPTIONS request handled")
 		}
 		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	// Authenticate before dispatching anything (issue #23).
+	if !t.requireAuth(w, r) {
 		return
 	}
 

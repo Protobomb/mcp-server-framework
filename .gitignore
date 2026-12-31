@@ -36,6 +36,8 @@ Thumbs.db
 # Build artifacts
 /mcp-server
 /mcp-server-*
+/mcp-client
+/mcp-client-*
 /dist/
 /build/
 
