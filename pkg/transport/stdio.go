@@ -79,20 +79,22 @@ func (t *STDIOTransport) Stop() error {
 
 // Send sends a message through STDIO
 func (t *STDIOTransport) Send(message []byte) error {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
+	t.mu.Lock()
+	defer t.mu.Unlock()
 
 	if t.closed {
 		return fmt.Errorf("transport is closed")
 	}
 
-	// Write the message followed by a newline
-	if _, err := t.output.Write(message); err != nil {
+	// Write the message and its trailing newline as ONE frame under the
+	// exclusive lock. Two separate writes (or a shared lock) let concurrent
+	// senders interleave partial frames and corrupt the newline-delimited
+	// stream (issue #36).
+	frame := make([]byte, 0, len(message)+1)
+	frame = append(frame, message...)
+	frame = append(frame, '\n')
+	if _, err := t.output.Write(frame); err != nil {
 		return fmt.Errorf("failed to write message: %w", err)
-	}
-
-	if _, err := t.output.Write([]byte("\n")); err != nil {
-		return fmt.Errorf("failed to write newline: %w", err)
 	}
 
 	// Flush if the output supports it

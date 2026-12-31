@@ -394,10 +394,14 @@ func registerExampleHandlers(server *mcp.Server) {
 		}, nil
 	})
 
-	// Ping notification handler
-	server.RegisterNotificationHandler("ping", func(ctx context.Context, params json.RawMessage) error {
-		log.Println("Received ping notification")
-		return nil
+	// Ping is a JSON-RPC *request* (it carries an id), so it must be
+	// registered as a request handler; registering it as a notification
+	// handler meant every spec-compliant ping got MethodNotFound (issue #30).
+	// Note: the pinned 2026-07-28 revision removed ping from the protocol
+	// (SEP-2575); keeping a request handler preserves interop with
+	// initialize-era clients. See umbrella #39.
+	server.RegisterHandler("ping", func(ctx context.Context, params json.RawMessage) (interface{}, error) {
+		return map[string]interface{}{}, nil
 	})
 
 	// Notifications/message handler for demo
